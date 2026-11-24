@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 from flask import Blueprint, render_template, request, flash, redirect, url_for, session, make_response
 from .models import User, Company, CompanyMember, CompanyInvite, FREE_EMAIL_DOMAINS
+from signup_validation import password_error_message, validate_email
 from werkzeug.security import generate_password_hash, check_password_hash
 from . import db, limiter
 from flask_login import login_user, login_required, logout_user, current_user
@@ -171,8 +172,9 @@ def reset_password_form():
             flash("Reset session expired. Try again.", "error")
             return redirect(url_for("auth.login"))
 
-        if len(new_password) < 7:
-            flash("Password must be at least 7 characters.", "error")
+        pw_error = password_error_message(new_password)
+        if pw_error:
+            flash(pw_error, "error")
             return redirect(request.url)
         
         
@@ -342,16 +344,24 @@ def sign_up():
         if role == 'employer' and email_domain and email_domain not in FREE_EMAIL_DOMAINS:
             existing_hub = Company.query.filter_by(email_domain=email_domain).first()
 
-        if not email:
-            flash("Email is required.", "error")
+        if role not in ('candidate', 'employer'):
+            role = 'candidate'
+        if role != 'employer':
+            # Switching role in the form can leave employer-only fields
+            # populated; they must not leak into a candidate account.
+            company_name = ''
+            signature_name = ''
+            employer_agreement = False
+
+        email_error = validate_email(email, role, FREE_EMAIL_DOMAINS) if email else "Email is required."
+        if email_error:
+            flash(email_error, "error")
         elif password1 != password2:
             flash("Passwords do not match.", "error")
-        elif len(password1) < 7:
-            flash("Password must be at least 7 characters.", "error")
+        elif password_error_message(password1, email, first_name):
+            flash(password_error_message(password1, email, first_name), "error")
         elif role == 'employer' and not company_name and not existing_hub:
             flash("Company name is required for employer accounts.", "error")
-        elif role == 'employer' and email_domain in FREE_EMAIL_DOMAINS:
-            flash("Please sign up with your company email address, not a personal email provider.", "error")
         elif role == 'employer' and not existing_hub and not signature_name:
             flash("Type your full legal name to sign the Employer Platform Agreement.", "error")
         elif role == 'employer' and not existing_hub and not employer_agreement:

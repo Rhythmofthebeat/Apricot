@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Email Center | {{ company.name }}{% endblock %}
+{% block content %}
+<div class="container py-4">
+  <div class="d-flex justify-content-between align-items-center mb-3">
+    <h1 class="h3 fw-bold mb-0">Email Center</h1>
+    <a href="{{ url_for('recruiter.hub') }}" class="btn btn-outline-secondary btn-sm">Back to hub</a>
+  </div>
+  <p class="text-muted">Pick a candidate and the AI drafts an email suited to their stage. Nothing is sent until you review and approve it.</p>
+
+  <div class="d-flex gap-1 flex-wrap mb-3">
+    <a class="btn btn-sm {{ 'btn-primary' if stage_filter == 'all' else 'btn-outline-secondary' }}" href="?stage=all">All</a>
+    {% for s in stages %}<a class="btn btn-sm text-capitalize {{ 'btn-primary' if stage_filter == s else 'btn-outline-secondary' }}" href="?stage={{ s }}">{{ s }}</a>{% endfor %}
+  </div>
+
+  <div class="table-responsive mb-5">
+    <table class="table align-middle">
+      <thead><tr><th>Candidate</th><th>Job</th><th>Stage</th><th>Instructions (optional)</th><th></th></tr></thead>
+      <tbody>
+      {% for a, stage in rows %}
+        <tr>
+          <form method="POST" action="{{ url_for('recruiter.create_draft', application_id=a.id) }}">
+          <td>{{ a.candidate.first_name or a.candidate.email }}</td>
+          <td>{{ a.job.title }}</td>
+          <td class="text-capitalize">{{ stage }}</td>
+          <td><input name="instructions" maxlength="500" class="form-control form-control-sm" placeholder="e.g. mention the remote policy"></td>
+          <td><button class="btn btn-sm btn-primary">Draft with AI</button></td>
+          </form>
+        </tr>
+      {% else %}<tr><td colspan="5" class="text-muted">No candidates in this stage.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="h5 fw-bold">Drafts &amp; sent</h2>
+  <div class="list-group">
+    {% for d in drafts %}
+    <div class="list-group-item d-flex justify-content-between align-items-center">
+      <div>
+        <div class="fw-semibold">{{ d.subject }}</div>
+        <div class="text-muted small">To {{ d.application.candidate.first_name or d.application.candidate.email }} · <span class="text-capitalize">{{ d.status }}</span></div>
+      </div>
+      <div class="d-flex gap-2">
+        <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('recruiter.edit_draft', draft_id=d.id) }}">{{ 'Review' if d.status != 'sent' else 'View' }}</a>
+        {% if d.status != 'sent' %}<form method="POST" action="{{ url_for('recruiter.delete_draft', draft_id=d.id) }}"><button class="btn btn-sm btn-outline-danger">Delete</button></form>{% endif %}
+      </div>
+    </div>
+    {% else %}<div class="text-muted">No emails yet.</div>{% endfor %}
+  </div>
+</div>
+{% endblock %}

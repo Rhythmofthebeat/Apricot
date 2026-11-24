@@ -252,6 +252,7 @@ def create_app():
     os.makedirs(audio_path, exist_ok=True)
     os.makedirs(upload_path, exist_ok=True)
 
+    from . import recruiter_models  # noqa: F401 - registers EmailDraft before create_all
     from .models import User, Company, Job, CandidateProfile, Application, CompanyMember, CompanyInvite, EarnTask, TaskSubmission, SavedJob, ContractorProfile, MeetingRoom, Message, EmployerSubscription, MeetingProposal, DataBuyer, Feedback, FeedbackInsight, DeletedJob, ApplicationEvent, ExpertCredential, DataRequest, ContractorPayout, BuyerCreditEntry
 
     with app.app_context():
@@ -267,6 +268,7 @@ def create_app():
     from .earn import earn
     from .admin import admin_bp
     from .data_market import data_market
+    from .recruiter import recruiter
 
     app.register_blueprint(views, url_prefix='/')
     app.register_blueprint(auth, url_prefix='/')
@@ -275,6 +277,7 @@ def create_app():
     app.register_blueprint(earn, url_prefix='/')
     app.register_blueprint(admin_bp, url_prefix='/')
     app.register_blueprint(data_market, url_prefix='/')
+    app.register_blueprint(recruiter, url_prefix='/')
 
     from datetime import datetime, timezone
     from flask_login import current_user as _cu

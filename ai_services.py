@@ -50,7 +50,23 @@ def extract_text_from_file(filename: str, resume_bytes: bytes):
     return ""
 
 
+_MATCH_CACHE = {}
+_MATCH_CACHE_MAX = 500
+
+
 def compare_resume_to_job(job_description, resume):
+    """Score a resume against a job. Deterministic: identical inputs return the
+    identical result (cached by content hash, and sampled at temperature 0 with a
+    fixed seed so a cache miss still lands on the same score), scored against a
+    fixed weighted rubric so the number is explainable."""
+    import hashlib
+    cache_key = hashlib.sha256(
+        f"{(job_description or '').strip()}\x00{(resume or '').strip()}".encode("utf-8")
+    ).hexdigest()
+    cached = _MATCH_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
     prompt = f"""
 Given the following job description and resume, rate how well the resume matches the job description.
 
@@ -86,17 +102,33 @@ Experience / Internships:
 Project Links (list ALL links found in the resume, no duplicates):
 <link>
 
+Scoring rubric (compute the score from these weights, do not eyeball it):
+- Skills / technical requirements met: 40 points
+- Relevant experience (years, seniority, domain): 30 points
+- Education / certifications required: 15 points
+- Projects, achievements and tools evidence: 15 points
+Award each component proportionally to the share of the job's stated requirements
+the resume demonstrably satisfies, add them up, and use that total as the Score.
+Rating bands: 0-39 Poor, 40-59 Fair, 60-79 Good, 80-100 Excellent.
+
 Rules:
 - Use + at the start of every line that is a STRENGTH or MATCH
 - Use - at the start of every line that is a GAP or MISSING requirement
 - Remove all asterisks
+- Only credit what is explicitly written in the resume; never assume unstated skills
 - Be specific — mention exact skills, tools, and requirements from the job description
 """
     response = client.chat.completions.create(
         model="gpt-4o",
-        messages=[{"role": "user", "content": prompt}]
+        messages=[{"role": "user", "content": prompt}],
+        temperature=0,
+        seed=42,
     )
-    return response.choices[0].message.content
+    result = response.choices[0].message.content
+    if len(_MATCH_CACHE) >= _MATCH_CACHE_MAX:
+        _MATCH_CACHE.pop(next(iter(_MATCH_CACHE)))
+    _MATCH_CACHE[cache_key] = result
+    return result
 
 
 @retry(
@@ -1212,3 +1244,45 @@ def synthesize_speech_data_url(text):
     finally:
         if os.path.exists(path):
             os.unlink(path)
+
+
+EMAIL_STAGE_GUIDE = {
+    "applied": "acknowledge their application and set expectations on next steps",
+    "shortlisted": "tell them their profile stood out and they are on the shortlist; invite them to complete the AI interview",
+    "interviewing": "invite them to the next interview step and ask for their availability",
+    "hired": "congratulate them and explain what happens next",
+    "rejected": "decline respectfully and kindly, without detailed reasons",
+}
+
+
+def draft_candidate_email(job_title, company_name, candidate_name, stage, sender_name, extra_instructions=""):
+    """Draft a recruiter email to a candidate based on their pipeline stage.
+    Returns {"subject": str, "body": str}. The recruiter always reviews and
+    approves the draft before anything is sent."""
+    goal = EMAIL_STAGE_GUIDE.get(stage, EMAIL_STAGE_GUIDE["applied"])
+    prompt = f"""Write a short, warm, professional email from a recruiter to a job candidate.
+
+Company: {company_name}
+Role: {job_title}
+Candidate first name: {candidate_name}
+Sender: {sender_name}
+Goal: {goal}
+Extra instructions from the recruiter: {(extra_instructions or 'none')[:500]}
+
+Respond EXACTLY in this format:
+Subject: <subject line>
+Body:
+<email body, 80-140 words, plain text, no markdown, ends with a sign-off from {sender_name}>
+
+Never invent dates, salaries, links or promises that were not provided."""
+    response = client.chat.completions.create(
+        model="gpt-4o",
+        messages=[{"role": "user", "content": prompt}],
+        max_tokens=450,
+        temperature=0.4,
+    )
+    text = response.choices[0].message.content.strip()
+    m = re.search(r"Subject:\s*(.+?)\s*\n+\s*Body:\s*(.*)", text, re.DOTALL | re.IGNORECASE)
+    if not m:
+        return {"subject": f"Your application for {job_title}", "body": text}
+    return {"subject": m.group(1).strip(), "body": m.group(2).strip()}
