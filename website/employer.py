@@ -61,7 +61,7 @@ def compute_composite_score(app, ai_data):
     if manual is not None:
         return round(resume * 0.45 + manual * 0.45 + authenticity * 0.10)
     return resume
-PLATFORM_FEE_PERCENT = 15  # flat rate across every pay type
+PLATFORM_FEE_PERCENT = 10  # flat rate across every pay type
 
 STANDARD_ANNUAL_HOURS = 2080  # 40hrs/week x 52 weeks - used to annualize hourly rates
 
@@ -80,7 +80,7 @@ def _placement_fee_basis(application, job):
     Salaried/monthly roles use first-year compensation directly. Hourly
     roles are annualized to a comparable full-time figure first (then
     billed monthly for as long as the engagement is active - see
-    _create_stripe_subscription_link). Same flat 15% rate throughout.
+    _create_stripe_subscription_link). Same flat 10% rate throughout.
     """
     salary = application.hire_salary_usd or job.salary_usd
     pay_type = application.hire_pay_type or job.pay_type

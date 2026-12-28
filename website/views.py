@@ -47,7 +47,7 @@ def public_site():
 
 
 def _credit_referral(application):
-    """Owe the referrer 10% of the platform's 15% placement fee, once,
+    """Owe the referrer 10% of the platform's 10% placement fee, once,
     the first time an application's fee is actually paid. No-ops if the
     hired candidate wasn't referred, or a Referral already exists for this
     application (the unique constraint on application_id also guards this)."""

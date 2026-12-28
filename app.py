@@ -812,7 +812,7 @@ meetings, message candidates, advance/reject with one click.
 - To hire: mark the candidate "Hired" and enter their actual compensation (salary or hourly rate) - this is what \
 the placement fee is based on, not whatever salary was posted on the job listing. The candidate must then confirm \
 that figure before the fee invoice fires.
-- Placement fee: 15% of first-year compensation, due within 30 days of the candidate's confirmed start date. \
+- Placement fee: 10% of first-year compensation, due within 30 days of the candidate's confirmed start date. \
 Hourly hires bill this monthly for as long as the engagement stays active instead of one lump sum. Candidates are \
 never charged anything.
 - Hired/Rejected decisions are final once confirmed and can't be reversed by the employer afterward (only the \

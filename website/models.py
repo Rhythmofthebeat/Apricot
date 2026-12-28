@@ -376,7 +376,7 @@ class Referral(db.Model):
     """A commission owed to whoever referred a candidate, once that
     candidate is hired and the employer's placement fee is actually paid.
     Created once per Application (see views.stripe_webhook) - commission is
-    10% of the platform's 15% placement fee, tracked here and paid out
+    10% of the platform's 10% placement fee, tracked here and paid out
     manually by an admin (see admin.referrals / admin.mark_referral_paid)."""
     id = db.Column(db.Integer, primary_key=True)
     referrer_user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
