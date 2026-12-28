@@ -1675,6 +1675,29 @@ def interview_live_start(job_id, application_id):
 
 @candidate.route('/jobs/<int:job_id>/apply/<int:application_id>/interview-live/finish', methods=['POST'])
 @login_required
+@candidate.route('/jobs/<int:job_id>/apply/<int:application_id>/interview-live/avatar-token', methods=['POST'])
+@login_required
+@limiter.limit("12 per hour")
+def interview_live_avatar_token(job_id, application_id):
+    """A Simli video-avatar token for a live interview that is RUNNING. Refused
+    otherwise, so the route can't be used to burn avatar minutes on its own.
+    Any failure just means the page keeps the drawn avatar - never an error."""
+    _interview_application(job_id, application_id)
+    key = current_app.config.get('SIMLI_API_KEY')
+    if not key or not current_app.config.get('SIMLI_ENABLED'):
+        return jsonify({"enabled": False})
+    if not live_interview.is_active(application_id):
+        return jsonify({"enabled": False, "reason": "no live interview running"}), 409
+    try:
+        token = live_interview.mint_avatar_token(
+            key, current_app.config.get('SIMLI_FACE_ID'),
+            current_app.config.get('LIVE_INTERVIEW_MAX_SECONDS'))
+    except Exception:
+        logger.exception("Could not mint a Simli token for application %s", application_id)
+        return jsonify({"enabled": False, "reason": "avatar unavailable"})
+    return jsonify({"enabled": True, "session_token": token})
+
+
 @limiter.limit("20 per hour")
 def interview_live_finish(job_id, application_id):
     """Grade a finished live interview from the SERVER's transcript only -

@@ -27,6 +27,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 CALLS_URL = "https://api.openai.com/v1/realtime/calls"
+SIMLI_TOKEN_URL = "https://api.simli.ai/compose/token"
 SIDEBAND_URL = "wss://api.openai.com/v1/realtime?call_id={call_id}"
 END_TOOL_NAME = "end_interview"
 
@@ -211,6 +212,22 @@ def create_call(offer_sdp, session, api_key):
     if not call_id:
         raise RuntimeError("Realtime call created but no call id was returned")
     return resp.text, call_id
+
+
+def mint_avatar_token(simli_key, face_id, max_seconds):
+    """A short-lived Simli session token (valid 5 minutes) for the video avatar.
+    The API key stays here; the browser only ever receives the token. The
+    session itself is capped so a forgotten tab can't keep billing minutes."""
+    r = httpx.post(
+        SIMLI_TOKEN_URL, headers={"x-simli-api-key": simli_key}, timeout=10,
+        json={"faceId": face_id, "maxSessionLength": int(max_seconds), "maxIdleTime": 60,
+              "handleSilence": True},
+    )
+    r.raise_for_status()
+    token = r.json().get("session_token")
+    if not token:
+        raise RuntimeError("Simli returned no session token")
+    return token
 
 
 def hangup(call_id, api_key):

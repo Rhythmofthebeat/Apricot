@@ -913,13 +913,95 @@ window.addEventListener("beforeunload", () => {
 // browser only carries audio and shows state.
 const LIVE_START_URL  = "{{ url_for('candidate.interview_live_start', job_id=job.id, application_id=application.id) }}";
 const LIVE_FINISH_URL = "{{ url_for('candidate.interview_live_finish', job_id=job.id, application_id=application.id) }}";
+const LIVE_AVATAR_TOKEN_URL = "{{ url_for('candidate.interview_live_avatar_token', job_id=job.id, application_id=application.id) }}";
+const SIMLI_BUNDLE_SRC = "{{ url_for('static', filename='vendor/simli-client.bundle.js') }}";
 let livePC = null, liveDC = null, liveStream = null, liveRemote = null;
 let liveCtx = null, liveMaxTimer = null, liveEndTimer = null;
+let liveSimli = null, liveSimliVideo = null, liveSimliAudio = null, liveRemoteStream = null;
+let liveAvatarReady = Promise.resolve(false);
 let liveEnding = false, liveFinished = false, liveSpeaking = false, liveActive = false;
 
 function setLiveStatus(t) { document.getElementById("liveStatus").textContent = t; }
 
+function loadScriptOnce(src) {
+    return new Promise((resolve, reject) => {
+        if (window.SimliBundle) return resolve();
+        const el = document.createElement("script");
+        el.src = src; el.onload = resolve; el.onerror = () => reject(new Error("could not load avatar library"));
+        document.head.appendChild(el);
+    });
+}
+
+// Photo-real video interviewer (Simli). Entirely optional: on ANY failure we
+// keep the drawn avatar and the normal voice, so an interview never breaks.
+async function startLiveAvatar() {
+    try {
+        const r = await fetch(LIVE_AVATAR_TOKEN_URL, { method: "POST" });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j.enabled) return false;
+        await loadScriptOnce(SIMLI_BUNDLE_SRC);
+        const { SimliClient, LogLevel } = window.SimliBundle;
+
+        const video = document.createElement("video");
+        video.autoplay = true; video.playsInline = true; video.muted = true;   // the voice plays from the audio element
+        video.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;";
+        const audio = document.createElement("audio");
+        audio.autoplay = true;
+        avatar.appendChild(video); avatar.appendChild(audio);
+        liveSimliVideo = video; liveSimliAudio = audio;
+
+        const client = new SimliClient(j.session_token, video, audio, null, LogLevel.ERROR);
+        let failed = null;
+        client.on("startup_error", (m) => { failed = m || "startup error"; });
+        client.on("error", (m) => { console.warn("Simli error", m); });
+        await Promise.race([
+            client.start(),
+            new Promise((_, rej) => setTimeout(() => rej(new Error("avatar connection timed out")), 10000)),
+        ]);
+        if (failed) throw new Error(failed);
+
+        // Wait for OpenAI's voice track (set when the call connects), then pipe it to the avatar.
+        const t0 = Date.now();
+        while (!liveRemoteStream && Date.now() - t0 < 6000) await new Promise(r => setTimeout(r, 100));
+        const track = liveRemoteStream && liveRemoteStream.getAudioTracks()[0];
+        if (!track) throw new Error("no interviewer audio to animate");
+        client.listenToMediastreamTrack(track);
+
+        // Show the face as soon as it is actually producing frames.
+        await new Promise((resolve) => {
+            const done = () => resolve();
+            video.addEventListener("playing", done, { once: true });
+            setTimeout(done, 4000);
+        });
+        liveSimli = client;
+        liveRemote.muted = true;                         // the avatar speaks it now, in sync with its lips
+        video.style.display = "block";
+        const drawn = avatar.querySelector("svg"); if (drawn) drawn.style.visibility = "hidden";
+        return true;
+    } catch (e) {
+        console.warn("Video avatar unavailable, using the drawn one:", e && e.message);
+        stopLiveAvatar();
+        return false;
+    }
+}
+
+function stopLiveAvatar() {
+    if (liveSimli) {
+        // Stop feeding audio first: the SDK's audio worklet keeps posting chunks to a
+        // socket we are about to close, which otherwise throws "Invalid State" errors.
+        try { if (liveSimli.audioWorklet && liveSimli.audioWorklet.port) liveSimli.audioWorklet.port.onmessage = null; } catch (_) {}
+        try { if (liveSimli.sourceNode) liveSimli.sourceNode.disconnect(); } catch (_) {}
+        try { liveSimli.stop(); } catch (_) {}
+    }
+    liveSimli = null;
+    for (const el of [liveSimliVideo, liveSimliAudio]) { try { if (el) { el.srcObject = null; el.remove(); } } catch (_) {} }
+    liveSimliVideo = liveSimliAudio = null;
+    const drawn = avatar.querySelector("svg"); if (drawn) drawn.style.visibility = "";
+    if (liveRemote) liveRemote.muted = false;
+}
+
 function teardownLive() {
+    stopLiveAvatar();
     clearTimeout(liveMaxTimer); clearTimeout(liveEndTimer);
     try { if (liveDC) liveDC.close(); } catch (_) {}
     try { if (livePC) livePC.close(); } catch (_) {}
@@ -937,6 +1019,7 @@ function onLiveEvent(msg) {
     switch (e.type) {
         case "input_audio_buffer.speech_started":
             sam.setState("listening");
+            try { if (liveSimli) liveSimli.ClearBuffer(); } catch (_) {}
             if (!liveEnding) setLiveStatus("Listening…");
             break;
         case "input_audio_buffer.speech_stopped":
@@ -953,7 +1036,7 @@ function onLiveEvent(msg) {
             liveSpeaking = false;
             avatar.classList.remove("speaking");
             sam.setState("idle");
-            if (liveEnding) finishLive();
+            if (liveEnding) { if (liveSimli) setTimeout(finishLive, 3500); else finishLive(); }
             else setLiveStatus("Your turn");
             break;
         case "response.output_audio_transcript.done": {
@@ -1019,6 +1102,7 @@ async function beginLiveInterview() {
         liveRemote.autoplay = true;
         livePC.ontrack = (ev) => {
             liveRemote.srcObject = ev.streams[0];
+            liveRemoteStream = ev.streams[0];
             try {   // read the interviewer's voice so its lips follow what is actually said
                 const AC = window.AudioContext || window.webkitAudioContext;
                 liveCtx = new AC();
@@ -1031,9 +1115,11 @@ async function beginLiveInterview() {
 
         liveDC = livePC.createDataChannel("oai-events");
         liveDC.addEventListener("message", onLiveEvent);
-        liveDC.addEventListener("open", () => {
+        liveDC.addEventListener("open", async () => {
             interviewStarted = true;
             progressLabel.style.display = "none";
+            setLiveStatus("Connecting video…");
+            await liveAvatarReady;          // never throws; false = keep the drawn avatar
             setLiveStatus("Connected");
             // The interviewer speaks first, and says up front that it is an AI.
             liveDC.send(JSON.stringify({
@@ -1057,6 +1143,7 @@ async function beginLiveInterview() {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || "Could not start the live interview.");
+        liveAvatarReady = startLiveAvatar();   // in parallel with the call setting up
         await livePC.setRemoteDescription({ type: "answer", sdp: data.sdp });
 
         // Hard cap so a forgotten tab can't keep a paid audio session open.

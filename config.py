@@ -30,6 +30,12 @@ class Config:
     # session, so this is also the ceiling on how fast cost can run away; past it
     # candidates are offered the recorded interview instead.
     LIVE_INTERVIEW_MAX_CONCURRENT = int(os.getenv("LIVE_INTERVIEW_MAX_CONCURRENT", "25"))
+    # Photo-real video interviewer (Simli). Optional: with no key the drawn avatar is used.
+    # The key never leaves the server; the browser only gets a 5-minute session token.
+    SIMLI_API_KEY = os.getenv("SIMLI_API_KEY")
+    SIMLI_ENABLED = os.getenv("SIMLI_ENABLED", "true").lower() == "true"
+    # Default: "Daniel" (a Simli stock face). Swap by setting SIMLI_FACE_ID.
+    SIMLI_FACE_ID = os.getenv("SIMLI_FACE_ID", "03ce3ee8-db97-4150-a333-8f643d48fee9")
     MAIL_SERVER = os.getenv("MAIL_SERVER", "smtp.gmail.com")
     MAIL_PORT = int(os.getenv("MAIL_PORT", "587"))
     MAIL_USE_TLS = True
