@@ -64,6 +64,12 @@
     .interview-avatar.speaking {
         animation: speakPulse 1s infinite;
     }
+    /* The drawn interviewer: bigger, and no pulsing ring - its mouth and eyes do the talking. */
+    .interview-avatar.svg-avatar {
+        width: 176px; height: 176px; margin: 0 auto 14px;
+        background: none; box-shadow: 0 2px 14px rgba(79, 70, 229, 0.16);
+    }
+    .interview-avatar.svg-avatar.speaking { animation: none; }
     @keyframes speakPulse {
         0% { box-shadow: 0 0 0 0 rgba(79, 70, 229, 0.4); }
         70% { box-shadow: 0 0 0 18px rgba(79, 70, 229, 0); }
@@ -254,12 +260,7 @@
             <!-- Live interview stage -->
             <div id="interviewStage">
                 <p class="interview-progress" id="progressLabel">Connecting...</p>
-                <div class="interview-avatar" id="avatar">
-                    <img src="{{ url_for('static', filename='interviewer/interviewer-1.png') }}" alt="AI interviewer" class="avatar-photo" id="avatarPhoto">
-                    <div class="avatar-waveform" id="avatarWaveform">
-                        <span></span><span></span><span></span><span></span><span></span>
-                    </div>
-                </div>
+                <div class="interview-avatar svg-avatar" id="avatar" aria-live="off"></div>
                 <p class="text-muted mb-2" style="font-size:0.8rem; letter-spacing:0.02em;">Sam &middot; AI interviewer</p>
                 <h2 class="interview-question" id="questionText">One moment...</h2>
 
@@ -315,6 +316,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', filename='interviewer/avatar.js') }}"></script>
 <script>
 const chatUrl = "{{ url_for('candidate.interview_chat', job_id=job.id, application_id=application.id) }}";
 const answerUploadUrlEndpoint = "{{ url_for('candidate.interview_answer_upload_url', job_id=job.id, application_id=application.id) }}";
@@ -362,6 +364,7 @@ let recordingHasVideo = false;
 const ESTIMATED_TOTAL = {{ estimated_total|default(7) }};
 
 const avatar = document.getElementById("avatar");
+const sam = new InterviewerAvatar(avatar);   // the drawn interviewer; see static/interviewer/avatar.js
 const avatarPhoto = document.getElementById("avatarPhoto");
 const waveformBars = document.querySelectorAll("#avatarWaveform span");
 const questionText = document.getElementById("questionText");
@@ -476,6 +479,7 @@ async function startRecording() {
         ? "Listening… answer naturally, I'll send it when you pause (or tap to send now)"
         : "Recording... tap to stop";
     startSilenceWatch(mediaRecorder.stream);
+    sam.setState("listening");
 }
 
 function stopRecording() {
@@ -485,6 +489,7 @@ function stopRecording() {
     isRecording = false;
     recordBtn.classList.remove("recording");
     recordBtn.innerHTML = '<i class="fas fa-microphone"></i>';
+    sam.setState("thinking");
 }
 
 // --- Audio-reactive "talking" animation for the AI interviewer avatar ---
@@ -522,6 +527,7 @@ function animateTalking(analyser, data) {
 }
 
 function stopTalkingAnimation() {
+    sam.useAnalyser(null); sam.setState("idle");
     if (talkingRAF) {
         cancelAnimationFrame(talkingRAF);
         talkingRAF = null;
@@ -539,6 +545,7 @@ function startTalkingAnimation(audioEl) {
         analyser.fftSize = 64;
         source.connect(analyser);
         analyser.connect(ctx.destination);
+        sam.useAnalyser(analyser); sam.setState("speaking");
         const data = new Uint8Array(analyser.frequencyBinCount);
         animateTalking(analyser, data);
     } catch (e) {
@@ -907,7 +914,7 @@ window.addEventListener("beforeunload", () => {
 const LIVE_START_URL  = "{{ url_for('candidate.interview_live_start', job_id=job.id, application_id=application.id) }}";
 const LIVE_FINISH_URL = "{{ url_for('candidate.interview_live_finish', job_id=job.id, application_id=application.id) }}";
 let livePC = null, liveDC = null, liveStream = null, liveRemote = null;
-let liveMaxTimer = null, liveEndTimer = null;
+let liveCtx = null, liveMaxTimer = null, liveEndTimer = null;
 let liveEnding = false, liveFinished = false, liveSpeaking = false, liveActive = false;
 
 function setLiveStatus(t) { document.getElementById("liveStatus").textContent = t; }
@@ -919,6 +926,8 @@ function teardownLive() {
     if (liveStream) { liveStream.getTracks().forEach(t => t.stop()); liveStream = null; }
     if (liveRemote) { liveRemote.pause(); liveRemote.srcObject = null; }
     livePC = null; liveDC = null; liveSpeaking = false;
+    sam.useAnalyser(null); sam.setState("idle");
+    if (liveCtx) { try { liveCtx.close(); } catch (_) {} liveCtx = null; }
     avatar.classList.remove("speaking");
 }
 
@@ -927,20 +936,23 @@ function onLiveEvent(msg) {
     try { e = JSON.parse(msg.data); } catch (_) { return; }
     switch (e.type) {
         case "input_audio_buffer.speech_started":
+            sam.setState("listening");
             if (!liveEnding) setLiveStatus("Listening…");
             break;
         case "input_audio_buffer.speech_stopped":
+            sam.setState("thinking");
             if (!liveEnding) setLiveStatus("…");
             break;
         case "output_audio_buffer.started":
             liveSpeaking = true;
+            sam.setState("speaking");
             avatar.classList.add("speaking");
             if (!liveEnding) setLiveStatus("Speaking - you can interrupt");
             break;
         case "output_audio_buffer.stopped":
             liveSpeaking = false;
             avatar.classList.remove("speaking");
-            stopTalkingAnimation();
+            sam.setState("idle");
             if (liveEnding) finishLive();
             else setLiveStatus("Your turn");
             break;
@@ -1005,7 +1017,16 @@ async function beginLiveInterview() {
         livePC = new RTCPeerConnection();
         liveRemote = new Audio();
         liveRemote.autoplay = true;
-        livePC.ontrack = (ev) => { liveRemote.srcObject = ev.streams[0]; };
+        livePC.ontrack = (ev) => {
+            liveRemote.srcObject = ev.streams[0];
+            try {   // read the interviewer's voice so its lips follow what is actually said
+                const AC = window.AudioContext || window.webkitAudioContext;
+                liveCtx = new AC();
+                const an = liveCtx.createAnalyser(); an.fftSize = 512;
+                liveCtx.createMediaStreamSource(ev.streams[0]).connect(an);
+                sam.useAnalyser(an);
+            } catch (_) { /* no lip-sync, the voice still plays */ }
+        };
         liveStream.getTracks().forEach(t => livePC.addTrack(t, liveStream));
 
         liveDC = livePC.createDataChannel("oai-events");
@@ -1017,7 +1038,7 @@ async function beginLiveInterview() {
             // The interviewer speaks first, and says up front that it is an AI.
             liveDC.send(JSON.stringify({
                 type: "response.create",
-                response: { instructions: "Greet the candidate warmly in one or two short sentences, say plainly that you are an AI interviewer running a real screening interview for the " + {{ job.title|tojson }} + " role (this is not practice), then ask your first question." },
+                response: { instructions: "Speak in English. Greet the candidate warmly in one or two short sentences, say plainly that you are an AI interviewer running a real screening interview for the " + {{ job.title|tojson }} + " role (this is not practice), then ask your first question." },
             }));
         });
         livePC.onconnectionstatechange = () => {

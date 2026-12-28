@@ -60,7 +60,8 @@ sv = li.ConductTracker("k")
 orig = li.is_severe
 li.is_severe = lambda text, key: "THREAT" in text
 sv.add("normal"); check("clean turn is fine", not sv.should_end)
-sv.add("THREAT here"); check("one severe turn ends it immediately", sv.should_end)
+sv.add("THREAT here"); check("one severe turn alone does NOT end it (could be a mishearing)", not sv.should_end and sv.severe)
+sv.add("shit"); check("a severe turn plus one more offence does", sv.should_end)
 
 sent = []
 class FakeWS:

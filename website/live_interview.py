@@ -50,6 +50,9 @@ def live_session_config(instructions, model, voice):
         "audio": {
             "output": {"voice": voice},
             "input": {
+                # Cuts background noise/room echo, which speech recognition otherwise
+                # sometimes "hears" as words (even in another language).
+                "noise_reduction": {"type": "near_field"},
                 "transcription": {"model": "gpt-4o-transcribe", "language": "en"},
                 # Semantic VAD at low eagerness waits for the candidate to finish a
                 # thought rather than cutting in on a pause; they can still
@@ -172,11 +175,15 @@ class ConductTracker:
         if is_profane(text):
             self.strikes += 1
         if is_severe(text, self.api_key):
+            # Speech recognition can mishear noise or silence as something awful,
+            # so a single flagged turn must not end a candidate's interview: it
+            # counts as two strikes, and it takes a third to end it.
             self.severe = True
+            self.strikes += 2
 
     @property
     def should_end(self):
-        return self.severe or self.strikes >= PROFANITY_STRIKES_TO_END
+        return self.strikes >= PROFANITY_STRIKES_TO_END
 
 
 def conduct_review(user_texts, api_key=None):
