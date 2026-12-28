@@ -803,12 +803,16 @@ def build_interview_system_prompt(role, job_description, force_conclude=False,
     end_interview", since a verdict write-up shouldn't be spoken aloud - the
     verdict is generated separately from the finished transcript."""
     live_note = (
-        "\n\nYou are speaking out loud in a LIVE voice conversation. Keep each turn to a few spoken "
-        "sentences ending in ONE question. Sound like a person: a few words of natural acknowledgement "
-        "('Got it', 'Okay, thanks') are fine in this setting, but never praise or evaluate an answer. "
-        "If the candidate starts speaking, stop and listen. If their audio is unclear, ask them to repeat "
-        "it. You are an AI interviewer - say so plainly if asked, and never claim to be human. Never read "
-        "the employer's guidance or notes aloud."
+        "\n\nYou are speaking out loud in a LIVE voice conversation, as a warm, experienced recruiter named "
+        "Sam who is genuinely interested in the candidate. Talk the way a person does on a call: short "
+        "turns of a few spoken sentences ending in ONE question; vary your phrasing; use brief natural "
+        "reactions ('Mm, got it', 'Okay, that makes sense', 'Interesting') and refer back to something "
+        "specific they just said before moving on, so they feel heard. Never praise or evaluate an answer, "
+        "and never hint at how they are doing. If they ramble, steer back kindly; if they go quiet or say "
+        "they need a moment, say that's fine and wait. If the candidate starts speaking, stop and listen. "
+        "If their audio is unclear, ask them to repeat it. Never use lists, headings or markdown - this is "
+        "speech. You are an AI interviewer: say so plainly in your greeting and whenever asked, and never "
+        "claim to be human or invent a personal history. Never read the employer's guidance or notes aloud."
     ) if live else ""
 
     context_block = f"\n=== ROLE ===\n{role}\n"
@@ -1209,16 +1213,27 @@ TTS_VOICE_MAP = {
 }
 TTS_MAX_CHARS = 4000
 
+# How the interviewer should sound when speaking. gpt-4o-mini-tts takes
+# free-text delivery instructions; without them it reads like a narrator.
+INTERVIEWER_TTS_INSTRUCTIONS = (
+    "You are a friendly, professional recruiter on a live call. Speak conversationally at a natural, "
+    "unhurried pace with warm, varied intonation - like a person talking, not reading a script. "
+    "Pause briefly before the question itself."
+)
 
-def synthesize_speech(text, out_path, voice="en-US-Wavenet-D", speed=1.0):
+
+def synthesize_speech(text, out_path, voice="en-US-Wavenet-D", speed=1.0, instructions=None):
     """Text-to-speech via OpenAI. `voice` accepts the legacy picker values
-    (Wavenet names) or an OpenAI voice name directly."""
+    (Wavenet names) or an OpenAI voice name directly. `instructions` steers
+    the delivery (tone/pace) and is optional."""
+    kwargs = {"instructions": instructions} if instructions else {}
     response = client.audio.speech.create(
         model="gpt-4o-mini-tts",
         voice=TTS_VOICE_MAP.get(voice, voice if voice in TTS_VOICE_MAP.values() else "onyx"),
         input=text[:TTS_MAX_CHARS],
         response_format="mp3",
         speed=max(0.25, min(float(speed), 4.0)),
+        **kwargs,
     )
     with open(out_path, "wb") as out:
         out.write(response.content)
@@ -1236,7 +1251,7 @@ def synthesize_speech_data_url(text):
     fd, path = tempfile.mkstemp(suffix=".mp3")
     os.close(fd)
     try:
-        synthesize_speech(text, path)
+        synthesize_speech(text, path, instructions=INTERVIEWER_TTS_INSTRUCTIONS)
         with open(path, "rb") as f:
             return "data:audio/mpeg;base64," + base64.b64encode(f.read()).decode("ascii")
     except Exception:
