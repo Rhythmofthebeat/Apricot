@@ -125,6 +125,30 @@ with mock.patch.object(cand_mod, "run_interview_turn", boom):
 check("finishing twice never re-rolls the verdict", r.status_code == 200 and "Yes" in r.get_json()["reply"])
 cand_mod._persist_live_log(app, AID, [{"role": "user", "text": "late edit"}])
 with app.app_context():
+    check("(note: finished log untouched)", "late edit" not in (db.session.get(Application, AID).interview_audio_log or ""))
+
+# conduct: a live interview ended for abuse carries the system note into the transcript
+with app.app_context():
+    cu2 = User(email="c2@x.com", role="candidate"); db.session.add(cu2); db.session.commit()
+    a3 = Application(job_id=JID, candidate_user_id=cu2.id, resume_text="r"); db.session.add(a3); db.session.commit()
+    A3, C2 = a3.id, cu2.id
+with c.session_transaction() as s2:
+    s2["_user_id"] = str(C2); s2["_fresh"] = True
+cand_mod._persist_live_log(app, A3, [
+    {"role": "assistant", "text": "Tell me about yourself."},
+    {"role": "user", "text": "fuck this"},
+    {"role": "system_note", "text": live_interview.CONDUCT_END_NOTE}])
+with mock.patch.object(cand_mod, "run_interview_turn",
+                       lambda *a, **k: "Verdict: No\nWhy:\n- Ended for conduct"), \
+     mock.patch.object(cand_mod, "analyze_ai_likelihood", lambda t, j: {"score": 0}):
+    r = c.post(f"/jobs/{JID}/apply/{A3}/interview-live/finish")
+with app.app_context():
+    a = db.session.get(Application, A3)
+    check("conduct end is recorded for the employer", r.status_code == 200 and "System note" in a.interview_transcript)
+    check("the note is not treated as something the candidate said",
+          "system_note:" not in a.interview_transcript)
+
+with app.app_context():
     check("a finished interview's log can't be altered by the listener",
           "late edit" not in (db.session.get(Application, AID).interview_audio_log or ""))
 

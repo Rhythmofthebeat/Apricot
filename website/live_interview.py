@@ -18,6 +18,7 @@ imports Flask at module level, so the event handling is unit-testable.
 """
 import json
 import logging
+import re
 import threading
 import time
 
@@ -76,6 +77,7 @@ class LiveTranscript:
         self.order = []
         self.entries = {}
         self.ending = False
+        self.notes = []   # system notes (e.g. ended for conduct), appended after the turns
 
     def _note(self, item_id, previous_id=None):
         if not item_id or item_id in self.order:
@@ -117,7 +119,73 @@ class LiveTranscript:
         """Ordered [{role, text}] for everything with a finished transcript."""
         ordered = [i for i in self.order if i in self.entries]
         ordered += [i for i in self.entries if i not in self.order]
-        return [dict(self.entries[i]) for i in ordered]
+        return [dict(self.entries[i]) for i in ordered] + [
+            {"role": "system_note", "text": n} for n in self.notes]
+
+
+# ── Conduct limits ──────────────────────────────────────────────────────────
+# Profanity is a cheap word-list check (the moderation model deliberately
+# doesn't flag ordinary swearing); harassment, hate, sexual and violent content
+# goes to OpenAI's moderation endpoint. Both are counted by the SERVER, so the
+# candidate can't talk the interviewer out of enforcing them.
+MODERATION_URL = "https://api.openai.com/v1/moderations"
+PROFANITY_RE = re.compile(
+    r"\b(fuck\w*|motherfuck\w*|shit\w*|bullshit|bitch\w*|asshole\w*|dumbass|jackass|cunt\w*|bastard\w*"
+    r"|dickhead|prick|wanker|twat|piss\s?off)\b", re.IGNORECASE)
+SEVERE_CATEGORIES = ("harassment", "harassment/threatening", "hate", "hate/threatening",
+                     "sexual", "sexual/minors", "violence", "violence/graphic")
+PROFANITY_STRIKES_TO_END = 3
+CONDUCT_END_NOTE = ("The interview was ended early by the system because of repeated or serious "
+                    "inappropriate language from the candidate.")
+
+
+def is_profane(text):
+    return bool(PROFANITY_RE.search(text or ""))
+
+
+def is_severe(text, api_key):
+    """True if the moderation model flags the text for a severe category.
+    Fails OPEN (False) on any error - a moderation outage must never end or
+    fail someone's interview."""
+    if not api_key or not (text or "").strip():
+        return False
+    try:
+        r = httpx.post(MODERATION_URL, headers={"Authorization": f"Bearer {api_key}"},
+                       json={"model": "omni-moderation-latest", "input": text[:4000]}, timeout=8)
+        r.raise_for_status()
+        cats = (r.json().get("results") or [{}])[0].get("categories") or {}
+        return any(cats.get(c) for c in SEVERE_CATEGORIES)
+    except Exception:
+        logger.warning("Moderation check failed; treating as clean", exc_info=True)
+        return False
+
+
+class ConductTracker:
+    """Counts offences across an interview. Feed it each candidate turn."""
+
+    def __init__(self, api_key=None):
+        self.api_key = api_key
+        self.strikes = 0
+        self.severe = False
+
+    def add(self, text):
+        if is_profane(text):
+            self.strikes += 1
+        if is_severe(text, self.api_key):
+            self.severe = True
+
+    @property
+    def should_end(self):
+        return self.severe or self.strikes >= PROFANITY_STRIKES_TO_END
+
+
+def conduct_review(user_texts, api_key=None):
+    """Convenience for the recorded flow: a tracker fed every candidate turn."""
+    t = ConductTracker(api_key)
+    for text in user_texts:
+        t.add(text)
+    return t
+
 
 
 def create_call(offer_sdp, session, api_key):
@@ -158,6 +226,9 @@ class SidebandSession:
         self.max_seconds = max_seconds
         self.persist = persist          # callable(list_of_turns)
         self.transcript = LiveTranscript()
+        self.conduct = ConductTracker(api_key)
+        self._screened = set()
+        self.conduct_end_at = None
         self.stop = False
         self.ws = None
         self.thread = None
@@ -190,13 +261,37 @@ class SidebandSession:
                     except (TypeError, ValueError):
                         continue
                     if self.transcript.handle(ev):
+                        self._screen_conduct(ws)
                         try:
                             self.persist(self.transcript.log())
                         except Exception:
                             logger.exception("Could not persist live transcript for %s", self.application_id)
+                    # Backstop: the interviewer was told to close out for
+                    # conduct; if it hasn't ended the call shortly, we do.
+                    if self.conduct_end_at and time.monotonic() > self.conduct_end_at:
+                        hangup(self.call_id, self.api_key)
+                        break
         except Exception:
             # Connection closed (normal when the call ends) or never opened.
             logger.info("Live interview sideband for %s ended", self.application_id, exc_info=True)
+
+    def _screen_conduct(self, ws):
+        """Check each newly finished candidate turn once; on too many offences
+        (or one severe one) tell the interviewer to wrap up and end the call."""
+        for item_id, entry in list(self.transcript.entries.items()):
+            if entry["role"] != "user" or item_id in self._screened:
+                continue
+            self._screened.add(item_id)
+            self.conduct.add(entry["text"])
+        if self.conduct.should_end and not self.conduct_end_at:
+            self.transcript.notes.append(CONDUCT_END_NOTE)
+            self.conduct_end_at = time.monotonic() + 25
+            try:
+                ws.send(json.dumps({"type": "response.create", "response": {"instructions": (
+                    "The candidate has used inappropriate language. Do not ask another question. Say one brief, "
+                    "polite closing line saying you'll end the interview here, then call end_interview.")}}))
+            except Exception:
+                logger.exception("Could not send conduct close-out for %s", self.application_id)
 
     def close(self):
         """Stop listening and hang the call up; wait briefly so the last

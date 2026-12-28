@@ -54,6 +54,7 @@ SUGGESTION_JOB_POOL = 40
 AUDIO_BASE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "audio", "interviews")
 
 
+LIVE_VERDICT_CUE = "(The interview has ended. Give your final verdict now.)"
 MAX_INTERVIEW_ANSWERS = 25   # hard stop on a runaway interview; the AI normally ends it far sooner
 
 
@@ -748,8 +749,18 @@ def interview_chat(job_id, application_id):
             "video_path": video_path_uploaded, "has_video": has_video,
         })
 
-    # Past the answer cap the interview ends regardless of what the AI wants.
-    force_conclude = wrap_up or (answers_so_far + (1 if user_message else 0)) >= MAX_INTERVIEW_ANSWERS
+    # The server counts conduct offences itself (profanity strikes across the
+    # whole interview, plus a moderation check on this answer), so the
+    # candidate can't talk the interviewer out of enforcing the limits.
+    conduct = live_interview.ConductTracker(current_app.config.get('OPENAI_API_KEY'))
+    conduct.strikes = sum(1 for m in history if m["role"] == "user" and live_interview.is_profane(m["content"]))
+    conduct.add(user_message)
+    conduct_ended = conduct.should_end
+
+    # Past the answer cap, or after serious/repeated misconduct, the interview
+    # ends regardless of what the AI wants.
+    force_conclude = (wrap_up or conduct_ended
+                      or (answers_so_far + (1 if user_message else 0)) >= MAX_INTERVIEW_ANSWERS)
 
     try:
         interview_questions = json.loads(job.interview_questions) if job.interview_questions else None
@@ -803,6 +814,8 @@ def interview_chat(job_id, application_id):
             # and used to be missing from every stored transcript.
             transcript_lines.append(f"user: {user_message}")
         transcript_lines.append(f"assistant: {reply}")
+        if conduct_ended:
+            transcript_lines.append(f"[System note: {live_interview.CONDUCT_END_NOTE}]")
         _conclude_application(application, job, "\n".join(transcript_lines),
                               verdict_match.group(1).title() if verdict_match else "Pending")
 
@@ -1682,8 +1695,11 @@ def interview_live_finish(job_id, application_id):
     reply, verdict_match = "", None
     for _ in range(2):   # one retry if the verdict line is malformed
         try:
+            # history ends on the interviewer's line; without a final user turn
+            # the model "continues" the conversation as the candidate instead
+            # of grading it. This line is never stored in the transcript.
             reply = run_interview_turn(
-                job.title, job.description_text, None, history, force_conclude=True,
+                job.title, job.description_text, LIVE_VERDICT_CUE, history, force_conclude=True,
                 interview_length=job.interview_length, interview_focus=job.interview_focus,
                 interview_questions=interview_questions,
             )
@@ -1697,6 +1713,9 @@ def interview_live_finish(job_id, application_id):
         logger.error("Application %s concluded live with no parseable verdict - grading falls back to resume-only", application_id)
 
     transcript = "\n".join(f"{m['role']}: {m['content']}" for m in history) + f"\nassistant: {reply}"
+    for e in log:
+        if e.get("role") == "system_note" and e.get("text"):
+            transcript += f"\n[System note: {e['text']}]"
     _conclude_application(application, job, transcript,
                           verdict_match.group(1).title() if verdict_match else "Pending")
     db.session.commit()

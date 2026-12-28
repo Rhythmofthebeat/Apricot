@@ -44,4 +44,37 @@ check("other tool calls don't end it", t2.ending is False)
 check("unknown events are harmless", li.LiveTranscript().handle({"type": "session.updated"}) is False)
 cfg = li.live_session_config("INSTR", "gpt-realtime", "marin")
 check("session carries instructions + end tool", cfg["instructions"] == "INSTR" and cfg["tools"][0]["name"] == "end_interview")
+
+# ── conduct limits ──
+check("profanity detected", li.is_profane("this is bullshit, you idiot") and li.is_profane("Fuck off"))
+check("ordinary words are not profanity",
+      not li.is_profane("I managed a class of 30 and a Scunthorpe assistant, hell of a project, damn good results"))
+check("severe check fails open with no key", li.is_severe("anything", None) is False)
+
+tr = li.ConductTracker(None)
+tr.add("shit"); tr.add("a normal answer"); tr.add("this is fucking stupid")
+check("two profane turns do not end the interview", tr.strikes == 2 and not tr.should_end)
+tr.add("bitch")
+check("three profane turns end it", tr.should_end)
+sv = li.ConductTracker("k")
+orig = li.is_severe
+li.is_severe = lambda text, key: "THREAT" in text
+sv.add("normal"); check("clean turn is fine", not sv.should_end)
+sv.add("THREAT here"); check("one severe turn ends it immediately", sv.should_end)
+
+sent = []
+class FakeWS:
+    def send(self, m): sent.append(m)
+sb = li.SidebandSession(1, "call", "k", 60, lambda t: None)
+sb.transcript.entries["u1"] = {"role": "user", "text": "shit"}
+sb.transcript.entries["u2"] = {"role": "user", "text": "fuck this"}
+sb._screen_conduct(FakeWS())
+check("two strikes: interview continues", not sent and not sb.conduct_end_at)
+sb.transcript.entries["u3"] = {"role": "user", "text": "bitch"}
+sb._screen_conduct(FakeWS())
+check("third strike makes the interviewer close out", len(sent) == 1 and "end_interview" in sent[0])
+check("a system note is recorded", sb.transcript.log()[-1] == {"role": "system_note", "text": li.CONDUCT_END_NOTE})
+sb._screen_conduct(FakeWS())
+check("close-out is only sent once", len(sent) == 1)
+li.is_severe = orig
 sys.exit(1 if failed else 0)

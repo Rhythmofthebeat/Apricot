@@ -1048,7 +1048,7 @@ async function beginLiveInterview() {
             // The interviewer speaks first, and says up front that it is an AI.
             liveDC.send(JSON.stringify({
                 type: "response.create",
-                response: { instructions: "Greet the candidate warmly in one or two short sentences, say plainly that you are an AI interviewer, then ask your first question." },
+                response: { instructions: "Greet the candidate warmly in one or two short sentences, say plainly that you are an AI interviewer running a real screening interview for the " + {{ job.title|tojson }} + " role (this is not practice), then ask your first question." },
             }));
         });
         livePC.onconnectionstatechange = () => {

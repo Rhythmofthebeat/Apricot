@@ -730,7 +730,7 @@
                 <div class="detail-section-label">Interview Recording</div>
                 {% for turn in log %}
                 <div class="mb-3">
-                    <p class="small mb-1 fw-semibold">{{ 'AI Interviewer' if turn.role == 'assistant' else (app.candidate.first_name or 'Candidate') }}:</p>
+                    <p class="small mb-1 fw-semibold">{{ 'AI Interviewer' if turn.role == 'assistant' else ('System note' if turn.role == 'system_note' else (app.candidate.first_name or 'Candidate')) }}:</p>
                     <p class="small text-muted mb-1">{{ turn.text }}</p>
                     {% if turn.video_path and turn.has_video %}
                         <video controls preload="none" style="width:100%; max-width:360px; border-radius:8px; background:#000;"
