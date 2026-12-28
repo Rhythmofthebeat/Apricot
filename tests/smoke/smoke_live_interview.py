@@ -90,6 +90,21 @@ check("real key used server-side only", captured["key"] == "k" and b'"k"' not in
 check("start with no offer is refused",
       c.post(base + "/interview-live/start", json={}).status_code in (409, 503))
 
+check("a second start while one is running is refused",
+      c.post(base + "/interview-live/start", json={"sdp": "OFFER"}).status_code == 409)
+app.config["LIVE_INTERVIEW_MAX_CONCURRENT"] = 1
+with app.app_context():
+    cu3 = User(email="c3@x.com", role="candidate"); db.session.add(cu3); db.session.commit()
+    a4 = Application(job_id=JID, candidate_user_id=cu3.id, resume_text="r"); db.session.add(a4); db.session.commit()
+    A4, C3 = a4.id, cu3.id
+c3 = app.test_client()
+with c3.session_transaction() as s3:
+    s3["_user_id"] = str(C3); s3["_fresh"] = True
+with mock.patch.object(live_interview, "create_call", fake_create):
+    r = c3.post(f"/jobs/{JID}/apply/{A4}/interview-live/start", json={"sdp": "OFFER"})
+check("server-wide live cap refuses with a clear message", r.status_code == 503 and b"busy" in r.data, r.data)
+app.config["LIVE_INTERVIEW_MAX_CONCURRENT"] = 25
+
 check("finish with nothing answered is refused", c.post(base + "/interview-live/finish").status_code == 400)
 
 # the listener thread persists turns as they finish

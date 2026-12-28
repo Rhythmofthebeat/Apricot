@@ -1636,6 +1636,13 @@ def interview_live_start(job_id, application_id):
     offer = (request.get_json(silent=True) or {}).get('sdp')
     if not api_key or not isinstance(offer, str) or not offer.strip():
         return jsonify({"error": "Live interviews aren't configured yet."}), 503
+    # One live call per application (a double-click or a second tab would
+    # otherwise open a second paid call), and a server-wide ceiling.
+    if live_interview.is_active(application_id):
+        return jsonify({"error": "Your live interview is already running in another tab."}), 409
+    if live_interview.active_count() >= current_app.config.get('LIVE_INTERVIEW_MAX_CONCURRENT', 25):
+        return jsonify({"error": "Live interviews are very busy right now. Please try again in a few minutes, "
+                                 "or take the recorded interview instead."}), 503
 
     try:
         interview_questions = json.loads(job.interview_questions) if job.interview_questions else None

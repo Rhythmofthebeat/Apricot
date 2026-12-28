@@ -24,8 +24,12 @@ class Config:
     # bills per minute of audio, unlike the record-then-reply interview.
     LIVE_INTERVIEW_ENABLED = os.getenv("LIVE_INTERVIEW_ENABLED", "false").lower() == "true"
     OPENAI_REALTIME_MODEL = os.getenv("OPENAI_REALTIME_MODEL", "gpt-realtime")
-    OPENAI_REALTIME_VOICE = os.getenv("OPENAI_REALTIME_VOICE", "marin")
+    OPENAI_REALTIME_VOICE = os.getenv("OPENAI_REALTIME_VOICE", "cedar")  # male, to match the interviewer photo
     LIVE_INTERVIEW_MAX_SECONDS = int(os.getenv("LIVE_INTERVIEW_MAX_SECONDS", "1200"))
+    # Most live interviews allowed at once on this server. Each is a paid audio
+    # session, so this is also the ceiling on how fast cost can run away; past it
+    # candidates are offered the recorded interview instead.
+    LIVE_INTERVIEW_MAX_CONCURRENT = int(os.getenv("LIVE_INTERVIEW_MAX_CONCURRENT", "25"))
     MAIL_SERVER = os.getenv("MAIL_SERVER", "smtp.gmail.com")
     MAIL_PORT = int(os.getenv("MAIL_PORT", "587"))
     MAIL_USE_TLS = True

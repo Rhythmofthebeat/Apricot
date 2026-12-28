@@ -14,7 +14,7 @@ services:
     # (an in-memory dict keyed by a one-time redirect token) and
     # Flask-Limiter's in-memory rate-limit storage - both assume one shared
     # memory space, which threads preserve and extra processes would not.
-    startCommand: gunicorn app:app --worker-class gthread --threads 4 --timeout 300
+    startCommand: gunicorn app:app --worker-class gthread --threads 12 --timeout 300
     envVars:
       # Pinned explicitly (highest-precedence method per Render's docs) after
       # a deploy started failing with "ModuleNotFoundError: No module named

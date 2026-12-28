@@ -231,6 +231,14 @@ def create_app():
             # has no "options" kwarg and raises a TypeError at every query.
             app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
                 "pool_pre_ping": True,
+                # Sized for the threaded gunicorn worker (see Procfile): enough
+                # connections that busy threads aren't starved, a hard ceiling so
+                # we can't exhaust the database's connection limit, and recycling
+                # because the hosted database drops idle connections.
+                "pool_size": 10,
+                "max_overflow": 5,
+                "pool_timeout": 20,
+                "pool_recycle": 280,
                 "connect_args": {"options": "-c default_transaction_read_only=off"},
             }
     else:
@@ -238,6 +246,8 @@ def create_app():
         app.config['SQLALCHEMY_DATABASE_URI'] = f'sqlite:///{DB_NAME}'
 
     app.config.from_object(Config)
+    from .hardening import harden_app
+    harden_app(app)
     db.init_app(app)
     mail.init_app(app)
     limiter.init_app(app)

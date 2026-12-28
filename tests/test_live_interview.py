@@ -77,4 +77,18 @@ check("a system note is recorded", sb.transcript.log()[-1] == {"role": "system_n
 sb._screen_conduct(FakeWS())
 check("close-out is only sent once", len(sent) == 1)
 li.is_severe = orig
+
+# ── registry / concurrency helpers ──
+a = li.SidebandSession(101, "c1", "k", 60, lambda t: None)
+b = li.SidebandSession(102, "c2", "k", 60, lambda t: None)
+base_count = li.active_count()
+li.register(a); li.register(b)
+check("active sessions are counted", li.active_count() == base_count + 2 and li.is_active(101))
+li.forget(a)
+check("a finished session is forgotten", not li.is_active(101) and li.is_active(102))
+other = li.SidebandSession(102, "c3", "k", 60, lambda t: None)
+li.forget(other)   # a stale object must not evict the live one
+check("forgetting a stale session leaves the current one", li.is_active(102))
+li.pop(102)
+check("pop removes it", li.active_count() == base_count)
 sys.exit(1 if failed else 0)

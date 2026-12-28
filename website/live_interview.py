@@ -274,6 +274,11 @@ class SidebandSession:
         except Exception:
             # Connection closed (normal when the call ends) or never opened.
             logger.info("Live interview sideband for %s ended", self.application_id, exc_info=True)
+        finally:
+            # However this thread ends, never leave a paid call running with
+            # nobody listening (e.g. the sideband could not connect).
+            hangup(self.call_id, self.api_key)
+            forget(self)
 
     def _screen_conduct(self, ws):
         """Check each newly finished candidate turn once; on too many offences
@@ -323,3 +328,19 @@ def register(session):
 def pop(application_id):
     with _LOCK:
         return _SESSIONS.pop(application_id, None)
+
+
+def forget(session):
+    with _LOCK:
+        if _SESSIONS.get(session.application_id) is session:
+            del _SESSIONS[session.application_id]
+
+
+def active_count():
+    with _LOCK:
+        return len(_SESSIONS)
+
+
+def is_active(application_id):
+    with _LOCK:
+        return application_id in _SESSIONS

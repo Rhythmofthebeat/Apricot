@@ -69,13 +69,6 @@
         70% { box-shadow: 0 0 0 18px rgba(79, 70, 229, 0); }
         100% { box-shadow: 0 0 0 0 rgba(79, 70, 229, 0); }
     }
-    /* Idle presence + attentive state so the interviewer never looks frozen
-       while the candidate is talking. */
-    .interview-avatar.listening { box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.35); }
-    .interview-avatar:not(.speaking) .avatar-photo { animation: idleBreath 5s ease-in-out infinite; }
-    .interview-avatar.listening .avatar-photo { animation: attentiveNod 2.6s ease-in-out infinite; }
-    @keyframes idleBreath { 0%,100% { transform: scale(1); } 50% { transform: scale(1.012); } }
-    @keyframes attentiveNod { 0%,100% { transform: scale(1) translateY(0); } 50% { transform: scale(1.015) translateY(1.5px); } }
     .interview-avatar .avatar-photo {
         width: 100%; height: 100%;
         object-fit: cover;
@@ -238,6 +231,9 @@
                 <p class="text-muted mt-2 mb-0" style="font-size:0.78rem;">
                     Talk with the AI interviewer like a real call - no buttons, and you can interrupt. Audio only (no camera). You'll need a quiet room and a working microphone.
                 </p>
+                <p class="text-muted mt-1 mb-0" style="font-size:0.74rem;">
+                    <i class="fas fa-lock me-1"></i>By starting, you agree that your voice is sent to our AI provider (OpenAI) to run the interview, and that what you say is transcribed and shared with the employer. You'll be told it's an AI. We keep the transcript, not an audio recording.
+                </p>
             </div>
             {% endif %}
             {% if not job.camera_required %}
@@ -264,6 +260,7 @@
                         <span></span><span></span><span></span><span></span><span></span>
                     </div>
                 </div>
+                <p class="text-muted mb-2" style="font-size:0.8rem; letter-spacing:0.02em;">Sam &middot; AI interviewer</p>
                 <h2 class="interview-question" id="questionText">One moment...</h2>
 
                 <div id="liveControls" style="display:none;">
@@ -910,44 +907,19 @@ window.addEventListener("beforeunload", () => {
 const LIVE_START_URL  = "{{ url_for('candidate.interview_live_start', job_id=job.id, application_id=application.id) }}";
 const LIVE_FINISH_URL = "{{ url_for('candidate.interview_live_finish', job_id=job.id, application_id=application.id) }}";
 let livePC = null, liveDC = null, liveStream = null, liveRemote = null;
-let liveCtx = null, liveRAF = null, liveMaxTimer = null, liveEndTimer = null;
+let liveMaxTimer = null, liveEndTimer = null;
 let liveEnding = false, liveFinished = false, liveSpeaking = false, liveActive = false;
 
 function setLiveStatus(t) { document.getElementById("liveStatus").textContent = t; }
 
-function liveAnimate(stream) {
-    try {
-        const AC = window.AudioContext || window.webkitAudioContext;
-        if (!AC) return;
-        liveCtx = new AC();
-        const analyser = liveCtx.createAnalyser();
-        analyser.fftSize = 64;
-        liveCtx.createMediaStreamSource(stream).connect(analyser);
-        const data = new Uint8Array(analyser.frequencyBinCount);
-        const tick = () => {
-            analyser.getByteFrequencyData(data);
-            const level = data.reduce((a, b) => a + b, 0) / data.length / 255;
-            if (liveSpeaking) {
-                avatarPhoto.style.transform = `scale(${1 + level * 0.06})`;
-                waveformBars.forEach((bar, i) => { bar.style.height = `${4 + (data[(i * 5 + 2) % data.length] / 255) * 12}px`; });
-            }
-            liveRAF = requestAnimationFrame(tick);
-        };
-        tick();
-    } catch (_) { /* the pulse ring alone still shows "speaking" */ }
-}
-
 function teardownLive() {
     clearTimeout(liveMaxTimer); clearTimeout(liveEndTimer);
-    if (liveRAF) { cancelAnimationFrame(liveRAF); liveRAF = null; }
     try { if (liveDC) liveDC.close(); } catch (_) {}
     try { if (livePC) livePC.close(); } catch (_) {}
     if (liveStream) { liveStream.getTracks().forEach(t => t.stop()); liveStream = null; }
     if (liveRemote) { liveRemote.pause(); liveRemote.srcObject = null; }
-    if (liveCtx) { try { liveCtx.close(); } catch (_) {} liveCtx = null; }
     livePC = null; liveDC = null; liveSpeaking = false;
-    avatar.classList.remove("speaking", "listening");
-    avatarPhoto.style.transform = "";
+    avatar.classList.remove("speaking");
 }
 
 function onLiveEvent(msg) {
@@ -955,17 +927,14 @@ function onLiveEvent(msg) {
     try { e = JSON.parse(msg.data); } catch (_) { return; }
     switch (e.type) {
         case "input_audio_buffer.speech_started":
-            avatar.classList.add("listening");
             if (!liveEnding) setLiveStatus("Listening…");
             break;
         case "input_audio_buffer.speech_stopped":
-            avatar.classList.remove("listening");
             if (!liveEnding) setLiveStatus("…");
             break;
         case "output_audio_buffer.started":
             liveSpeaking = true;
             avatar.classList.add("speaking");
-            avatar.classList.remove("listening");
             if (!liveEnding) setLiveStatus("Speaking - you can interrupt");
             break;
         case "output_audio_buffer.stopped":
@@ -1036,7 +1005,7 @@ async function beginLiveInterview() {
         livePC = new RTCPeerConnection();
         liveRemote = new Audio();
         liveRemote.autoplay = true;
-        livePC.ontrack = (ev) => { liveRemote.srcObject = ev.streams[0]; liveAnimate(ev.streams[0]); };
+        livePC.ontrack = (ev) => { liveRemote.srcObject = ev.streams[0]; };
         liveStream.getTracks().forEach(t => livePC.addTrack(t, liveStream));
 
         liveDC = livePC.createDataChannel("oai-events");
