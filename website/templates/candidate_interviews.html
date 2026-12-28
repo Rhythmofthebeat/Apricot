@@ -77,7 +77,7 @@
                 <input type="radio" name="slot" value="{{ loop.index0 }}" required style="flex-shrink:0;">
                 <span class="fw-semibold" style="font-size:0.9rem;">
                     <i class="fas fa-calendar me-1 text-warning"></i>
-                    {{ slot.date }} at {{ slot.time }}
+                    {{ slot.date|fmt_slot(slot.time, slot.tz) }}
                 </span>
             </label>
             {% endfor %}
@@ -140,7 +140,7 @@
 
     <div class="int-time soon">
         <i class="fas fa-calendar me-1"></i>
-        {{ room.scheduled_date }}{% if room.scheduled_time %} at {{ room.scheduled_time }}{% endif %}
+        {{ room.scheduled_date|fmt_slot(room.scheduled_time, room.scheduled_tz) }}
     </div>
 
     <a href="{{ url_for('views.join_meeting', room_name=room.room_name) }}"
@@ -172,7 +172,7 @@
 
     <div class="int-time">
         <i class="fas fa-calendar me-1"></i>
-        {{ room.scheduled_date }}{% if room.scheduled_time %} at {{ room.scheduled_time }}{% endif %}
+        {{ room.scheduled_date|fmt_slot(room.scheduled_time, room.scheduled_tz) }}
     </div>
 
     <a href="{{ url_for('views.join_meeting', room_name=room.room_name) }}"

@@ -84,7 +84,7 @@
         {% if room.scheduled_date %}
         <div class="job-meta mt-1">
             <i class="fas fa-calendar me-1"></i>
-            {{ room.scheduled_date }}{% if room.scheduled_time %} at {{ room.scheduled_time }}{% endif %}
+            {{ room.scheduled_date|fmt_slot(room.scheduled_time, room.scheduled_tz) }}
         </div>
         {% endif %}
     </div>

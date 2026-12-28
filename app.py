@@ -656,8 +656,8 @@ def upload_resume():
             text = extract_docx_text(file_stream)
         elif ext.endswith(".txt"):
             text = file_stream.getvalue().decode("utf-8")
-        elif ext.endswith((".png", ".jpg", ".jpeg", ".bmp", ".tiff")):
-            text = pytesseract.image_to_string(Image.open(file_stream))
+        elif ext.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif")):
+            text = extract_text_from_file(filename, file_stream.getvalue())
         else:
             return jsonify({"error": "Unsupported file type"}), 400
 

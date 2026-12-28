@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import httpx
+import timefmt
 from concurrent.futures import ThreadPoolExecutor
 import uuid
 
@@ -477,7 +478,7 @@ def extract_resume_text():
 
     resume_text = extract_text_from_file(resume_file.filename, resume_file.read())
     if not resume_text.strip():
-        return jsonify({"error": "Couldn't read that file. Try a different PDF, DOCX, or TXT."}), 400
+        return jsonify({"error": "Couldn't read that file. Try a different PDF, DOCX or TXT, or a clear photo of the resume."}), 400
 
     return jsonify({"resume_text": resume_text})
 
@@ -991,6 +992,7 @@ def accept_slot(proposal_id):
         room_url=room_data['url'],
         scheduled_date=slot['date'],
         scheduled_time=slot['time'],
+        scheduled_tz=slot.get('tz'),
         notes=proposal.notes,
     )
     db.session.add(room)
@@ -1000,14 +1002,14 @@ def accept_slot(proposal_id):
 
     join_url = external_url('views.join_meeting', room_name=room_data['name'])
     application.scheduled_meeting = json.dumps({
-        'type': 'virtual', 'date': slot['date'], 'time': slot['time'],
+        'type': 'virtual', 'date': slot['date'], 'time': slot['time'], 'tz': slot.get('tz'),
         'location_or_url': join_url, 'notes': proposal.notes or '', 'in_app': True,
     })
 
     employer = proposal.employer
     notif = Notification(
         user_id=employer.id,
-        message=f"{current_user.first_name or current_user.email} confirmed {slot['date']} at {slot['time']} for {application.job.title}.",
+        message=f"{current_user.first_name or current_user.email} confirmed {timefmt.format_slot(slot['date'], slot['time'], slot.get('tz'))} for {application.job.title}.",
         link=url_for('employer.employer_meetings'),
     )
     db.session.add(notif)
@@ -1020,13 +1022,13 @@ def accept_slot(proposal_id):
             heading="Interview time confirmed",
             body_html=(
                 f"<strong>{current_user.first_name or current_user.email}</strong> has confirmed "
-                f"<strong>{slot['date']}</strong> at <strong>{slot['time']}</strong> "
+                f"<strong>{timefmt.format_slot(slot['date'], slot['time'], slot.get('tz'))}</strong> "
                 f"for <strong>{application.job.title}</strong>.<br><br>"
                 "The interview room is ready."
             ),
             plain_text=(
                 f"{current_user.first_name or current_user.email} confirmed the interview:\n"
-                f"Job: {application.job.title}\nDate: {slot['date']}\nTime: {slot['time']}\n\nJoin: {join_url}\n"
+                f"Job: {application.job.title}\nWhen: {timefmt.format_slot(slot['date'], slot['time'], slot.get('tz'))}\n\nJoin: {join_url}\n"
             ),
             cta_label="Join Interview Room",
             cta_url=join_url,
@@ -1034,7 +1036,7 @@ def accept_slot(proposal_id):
     except Exception:
         pass
 
-    flash(f"Interview confirmed for {slot['date']} at {slot['time']}. The room is ready!", "success")
+    flash(f"Interview confirmed for {timefmt.format_slot(slot['date'], slot['time'], slot.get('tz'))}. The room is ready!", "success")
     return redirect(url_for('candidate.interviews'))
 
 
@@ -1673,8 +1675,6 @@ def interview_live_start(job_id, application_id):
     return jsonify({"sdp": answer_sdp, "max_seconds": max_seconds})
 
 
-@candidate.route('/jobs/<int:job_id>/apply/<int:application_id>/interview-live/finish', methods=['POST'])
-@login_required
 @candidate.route('/jobs/<int:job_id>/apply/<int:application_id>/interview-live/avatar-token', methods=['POST'])
 @login_required
 @limiter.limit("12 per hour")
@@ -1698,6 +1698,8 @@ def interview_live_avatar_token(job_id, application_id):
     return jsonify({"enabled": True, "session_token": token})
 
 
+@candidate.route('/jobs/<int:job_id>/apply/<int:application_id>/interview-live/finish', methods=['POST'])
+@login_required
 @limiter.limit("20 per hour")
 def interview_live_finish(job_id, application_id):
     """Grade a finished live interview from the SERVER's transcript only -
@@ -1950,7 +1952,8 @@ def candidate_messages_json(application_id):
         "body": m.body,
         "sender_name": m.sender.first_name or m.sender.email,
         "is_mine": m.sender_user_id == current_user.id,
-        "time": m.created_at.strftime("%b %d, %H:%M") if m.created_at else "",
+        "time": timefmt.format_stamp(m.created_at),
+        "iso": timefmt.iso_utc(m.created_at),
     } for m in msgs])
 
 
@@ -1986,7 +1989,8 @@ def candidate_send_message(application_id):
         "body": msg.body,
         "sender_name": current_user.first_name or current_user.email,
         "is_mine": True,
-        "time": msg.created_at.strftime("%b %d, %H:%M") if msg.created_at else "",
+        "time": timefmt.format_stamp(msg.created_at),
+        "iso": timefmt.iso_utc(msg.created_at),
     })
 
 

@@ -142,6 +142,7 @@ class Company(db.Model):
     location = db.Column(db.String(200))
     logo_filename = db.Column(db.String(200))
     logo_version = db.Column(db.Integer, default=0)
+    logo_data = db.Column(db.LargeBinary)   # the cleaned PNG, so logos survive redeploys (see logos.py)
     blind_mode_enabled = db.Column(db.Boolean, nullable=False, default=False)
     terms_accepted_at = db.Column(db.DateTime(timezone=True))
     terms_accepted_ip = db.Column(db.String(45))
@@ -615,6 +616,7 @@ class MeetingRoom(db.Model):
     room_url = db.Column(db.String(500), nullable=False)
     scheduled_date = db.Column(db.String(20))   # YYYY-MM-DD
     scheduled_time = db.Column(db.String(10))   # HH:MM
+    scheduled_tz = db.Column(db.String(64))     # IANA zone the date/time was entered in, e.g. America/New_York
     notes = db.Column(db.Text)
     created_at = db.Column(db.DateTime(timezone=True), default=func.now())
     # Independent local-camera recordings captured client-side in the call

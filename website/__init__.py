@@ -1,3 +1,4 @@
+import logging
 import os
 from os import path
 from flask import Flask, request
@@ -53,6 +54,8 @@ def _run_migrations(db):
         "ALTER TABLE \"user\" ADD COLUMN email_verified BOOLEAN NOT NULL DEFAULT TRUE",
         "ALTER TABLE \"user\" ADD COLUMN notifications_enabled BOOLEAN NOT NULL DEFAULT TRUE",
         # company - logo
+        "ALTER TABLE meeting_room ADD COLUMN scheduled_tz VARCHAR(64)",
+        "ALTER TABLE company ADD COLUMN logo_data BYTEA",
         "ALTER TABLE company ADD COLUMN logo_filename VARCHAR(200)",
         "ALTER TABLE company ADD COLUMN logo_version INTEGER NOT NULL DEFAULT 0",
         # application - employer notes + withdrawal
@@ -270,6 +273,11 @@ def create_app():
         _run_migrations(db)
         from community_stats import initialize_counter
         initialize_counter(db.engine)
+        try:
+            from .logos import restore_missing_logos
+            restore_missing_logos(app)
+        except Exception:
+            logging.getLogger(__name__).exception("Could not restore company logos")
 
     from .views import views
     from .auth import auth
@@ -340,6 +348,9 @@ def create_app():
             return _json.loads(s)
         except Exception:
             return []
+
+    from .timefilters import register_time_filters
+    register_time_filters(app)
 
     @app.template_filter('time_ago')
     def time_ago_filter(dt):

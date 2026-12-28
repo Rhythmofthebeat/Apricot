@@ -960,5 +960,20 @@
         });
     })();
     </script>
+<script>
+// Meeting times carry the zone they were set in; show each viewer their own.
+document.querySelectorAll('.slot-time[data-utc]').forEach(function (el) {
+  try {
+    var d = new Date(el.dataset.utc);
+    if (isNaN(d)) return;
+    el.title = 'Set as: ' + el.textContent;
+    el.textContent = d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) +
+      ' at ' + d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+  } catch (e) {}
+});
+document.querySelectorAll('.tz-field').forEach(function (el) {
+  try { el.value = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+});
+</script>
 </body>
 </html>
