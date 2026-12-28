@@ -226,22 +226,24 @@
                 <i class="fas fa-video-slash me-2"></i><strong>Camera access denied or unavailable.</strong> Starting with audio only instead.
                 {% endif %}
             </div>
-            <button class="btn btn-primary btn-lg" id="startInterviewBtn" onclick="beginInterview(true)">
-                <i class="fas fa-video me-2"></i> {{ 'Allow Camera & Resume' if saved_session else 'Allow Camera & Start' }}
-            </button>
             {% if live_available %}
-            <div class="mt-3 pt-3" style="border-top:1px solid var(--border);">
+            <div class="p-3 mb-3" style="border:2px solid var(--success); border-radius:12px; background:#f0fdf4;">
+                <div class="fw-bold mb-1" style="color:#065f46;"><i class="fas fa-headset me-2"></i>Live interview with a video interviewer</div>
                 <button class="btn btn-success btn-lg" id="startLiveBtn" onclick="beginLiveInterview()">
-                    <i class="fas fa-headset me-2"></i> Start a live conversation
+                    <i class="fas fa-microphone me-2"></i> Start live interview
                 </button>
-                <p class="text-muted mt-2 mb-0" style="font-size:0.78rem;">
-                    Talk with the AI interviewer like a real call - no buttons, and you can interrupt. Audio only (no camera). You'll need a quiet room and a working microphone.
+                <p class="text-muted mt-2 mb-0" style="font-size:0.8rem;">
+                    Talk with the AI interviewer like a real call - no buttons, and you can interrupt. Your browser will ask to use your <strong>microphone</strong> - click <strong>Allow</strong>. Audio only (no camera). Use a quiet room, ideally with headphones.
                 </p>
                 <p class="text-muted mt-1 mb-0" style="font-size:0.74rem;">
                     <i class="fas fa-lock me-1"></i>By starting, you agree that your voice is sent to our AI provider (OpenAI) to run the interview, and that what you say is transcribed and shared with the employer. You'll be told it's an AI. We keep the transcript, not an audio recording.
                 </p>
             </div>
+            <div class="text-muted mb-2" style="font-size:0.8rem;">Or take the recorded version, answering one question at a time:</div>
             {% endif %}
+            <button class="btn {{ 'btn-outline-primary' if live_available else 'btn-primary btn-lg' }}" id="startInterviewBtn" onclick="beginInterview(true)">
+                <i class="fas fa-video me-2"></i> {{ 'Allow Camera & Resume' if saved_session else 'Allow Camera & Start' }}
+            </button>
             {% if not job.camera_required %}
             <button class="btn btn-link btn-sm mt-2 d-block mx-auto" id="skipCameraBtn" onclick="beginInterview(false)">
                 {{ 'Resume without camera' if saved_session else 'Continue without camera' }}
@@ -934,11 +936,26 @@ function loadScriptOnce(src) {
 
 // Photo-real video interviewer (Simli). Entirely optional: on ANY failure we
 // keep the drawn avatar and the normal voice, so an interview never breaks.
+function setAvatarNote(text) {
+    let el = document.getElementById("avatarNote");
+    if (!el) {
+        el = document.createElement("p");
+        el.id = "avatarNote"; el.className = "text-muted mb-2"; el.style.fontSize = "0.72rem";
+        const label = document.getElementById("liveStatus");
+        label.parentNode.insertBefore(el, label);
+    }
+    el.textContent = text || "";
+}
+
 async function startLiveAvatar() {
+    setAvatarNote("Video interviewer: connecting…");
     try {
         const r = await fetch(LIVE_AVATAR_TOKEN_URL, { method: "POST" });
         const j = await r.json().catch(() => ({}));
-        if (!r.ok || !j.enabled) return false;
+        if (!r.ok || !j.enabled) {
+            setAvatarNote("Video interviewer unavailable (" + (j.reason || "not enabled for this interview") + ") - using the drawn interviewer.");
+            return false;
+        }
         await loadScriptOnce(SIMLI_BUNDLE_SRC);
         const { SimliClient, LogLevel } = window.SimliBundle;
 
@@ -977,9 +994,11 @@ async function startLiveAvatar() {
         liveRemote.muted = true;                         // the avatar speaks it now, in sync with its lips
         video.style.display = "block";
         const drawn = avatar.querySelector("svg"); if (drawn) drawn.style.visibility = "hidden";
+        setAvatarNote("");
         return true;
     } catch (e) {
         console.warn("Video avatar unavailable, using the drawn one:", e && e.message);
+        setAvatarNote("Video interviewer unavailable (" + ((e && e.message) || "connection failed") + ") - using the drawn interviewer.");
         stopLiveAvatar();
         return false;
     }
@@ -1088,13 +1107,22 @@ async function beginLiveInterview() {
     questionText.textContent = "Connecting you to your interviewer…";
     recordSection.style.display = "none";
     document.getElementById("liveControls").style.display = "block";
-    setLiveStatus("Connecting…");
+    setLiveStatus("Step 1 of 3: waiting for microphone permission - click Allow in your browser's prompt");
+    questionText.textContent = "Allow your microphone";
     liveActive = true;
+    const permHint = setTimeout(() => setLiveStatus("Still waiting for the microphone. Look for a prompt near the address bar, or click the lock/tune icon there and set Microphone to Allow, then reload."), 8000);
 
     try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            throw new Error("This browser can't use a microphone on this page. Use a current version of Chrome, Edge or Safari, on https (or localhost).");
+        }
         try {
             liveStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+            clearTimeout(permHint);
+            setLiveStatus("Step 2 of 3: connecting to your interviewer…");
+            questionText.textContent = "Connecting you to your interviewer…";
         } catch (e) {
+            clearTimeout(permHint);
             throw new Error(describeMediaError(e, "Microphone"));
         }
         livePC = new RTCPeerConnection();

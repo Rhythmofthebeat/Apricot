@@ -1685,7 +1685,7 @@ def interview_live_avatar_token(job_id, application_id):
     _interview_application(job_id, application_id)
     key = current_app.config.get('SIMLI_API_KEY')
     if not key or not current_app.config.get('SIMLI_ENABLED'):
-        return jsonify({"enabled": False})
+        return jsonify({"enabled": False, "reason": "video interviewer is not configured on this server"})
     if not live_interview.is_active(application_id):
         return jsonify({"enabled": False, "reason": "no live interview running"}), 409
     try:
@@ -1694,7 +1694,7 @@ def interview_live_avatar_token(job_id, application_id):
             current_app.config.get('LIVE_INTERVIEW_MAX_SECONDS'))
     except Exception:
         logger.exception("Could not mint a Simli token for application %s", application_id)
-        return jsonify({"enabled": False, "reason": "avatar unavailable"})
+        return jsonify({"enabled": False, "reason": "the video service refused the request - it may be busy or out of minutes"})
     return jsonify({"enabled": True, "session_token": token})
 
 
