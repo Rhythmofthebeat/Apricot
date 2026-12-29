@@ -27,7 +27,7 @@ app = Flask(__name__, template_folder=REPO + "/website/templates")
 app.config.update(SECRET_KEY="t", SQLALCHEMY_DATABASE_URI=URI, TESTING=True, SERVER_NAME="localhost",
                   PUBLIC_BASE_URL="http://localhost", LIVE_INTERVIEW_ENABLED=True, OPENAI_API_KEY="k",
                   OPENAI_REALTIME_MODEL="gpt-realtime", OPENAI_REALTIME_VOICE="cedar",
-                  LIVE_INTERVIEW_MAX_SECONDS=600, RATELIMIT_ENABLED=False)
+                  LIVE_INTERVIEW_MAX_SECONDS=600, RATELIMIT_ENABLED=False, SIMLI_API_KEY="simli-key", SIMLI_ENABLED=True, SIMLI_FACE_ID="face")
 app.jinja_loader = jinja2.ChoiceLoader([jinja2.DictLoader({"base.html": "{% block head %}{% endblock %}{% block content %}{% endblock %}{% block scripts %}{% endblock %}"}), app.jinja_loader])
 db.init_app(app); limiter.init_app(app)
 lm = LoginManager(app); lm.user_loader(lambda uid: db.session.get(User, int(uid)))
@@ -144,4 +144,25 @@ out = subprocess.run(["node", "-e", fn + "\nconsole.log(JSON.stringify([0,1,2,3,
 labels = json.loads(out)
 check("progress labels are words only, never digits", all(not re.search(r"\d", l) for l in labels), labels)
 check("progress goes from getting started to nearly done", labels[0] == "Just getting started" and labels[-1] == "Nearly done", labels)
+
+# ---- 5. the paid video avatar is for the REAL interview only, never practice ----
+for path in ("website/templates/practice_interview.html", "website/templates/practice_hub.html"):
+    src = open(os.path.join(REPO, path)).read().lower()
+    check(f"{os.path.basename(path)} has no video-avatar code", "simli" not in src and "avatar-token" not in src)
+practice_html = c.get(f"/jobs/{JID}/practice").get_data(as_text=True).lower()
+check("the rendered practice page never loads the video avatar", "simli" not in practice_html and "avatar-token" not in practice_html and "vendor/" not in practice_html)
+real_html = c.get(f"/jobs/{JID}/apply/{A2}/interview").get_data(as_text=True).lower()
+check("the real interview page does offer it", "simli-client.bundle.js" in real_html and "avatar-token" in real_html)
+r = c.post(f"/jobs/{JID}/apply/{AID}/interview-live/avatar-token")
+check("no token while no real live interview is running (no way to burn minutes)", r.status_code == 409 and r.get_json()["enabled"] is False, r.data)
+with app.app_context():
+    other = User(email="other@x.com", role="candidate"); db.session.add(other); db.session.commit(); OTHER = other.id
+co = app.test_client()
+with co.session_transaction() as s2:
+    s2["_user_id"] = str(OTHER); s2["_fresh"] = True
+check("another candidate cannot get a token for someone else's interview", co.post(f"/jobs/{JID}/apply/{AID}/interview-live/avatar-token").status_code == 403)
+with mock.patch.object(cm.live_interview, "is_active", lambda app_id: True), mock.patch.object(cm.live_interview, "mint_avatar_token", lambda k, f, m: "tok123"):
+    r = c.post(f"/jobs/{JID}/apply/{AID}/interview-live/avatar-token")
+check("with a real running live interview, the owner gets a short-lived token", r.status_code == 200 and r.get_json() == {"enabled": True, "session_token": "tok123"}, r.data)
+check("the API key itself is never sent to the browser", b"simli-key" not in r.data)
 print(f"\n{passed} passed, {failed} failed"); sys.exit(1 if failed else 0)
