@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}My practice sessions | Avants{% endblock %}
+{% block content %}
+<div class="container py-4" style="max-width:820px;">
+    <h2 class="fw-bold mb-1">My practice sessions</h2>
+    <p class="text-muted">Saved to your account so you can review how you did. Only you can see these - never employers. You can delete any of them.</p>
+
+    <div class="p-3 mb-4" style="border:1px solid var(--border); border-radius:12px; background:#fff;">
+        <label class="d-flex align-items-start gap-2 mb-0" style="cursor:pointer;">
+            <input type="checkbox" id="dataConsent" class="mt-1" {{ 'checked' if data_consent }}>
+            <span style="font-size:0.88rem;">
+                <strong>Help improve Avants (optional).</strong>
+                Allow us to use my resume, interview and practice data - with my name, email, phone number and links removed and my identity replaced by a random code - to improve interviews and our AI. This is off unless you tick it, has no effect on any application, and you can untick it any time.
+                <span id="consentSaved" class="text-success ms-1" style="display:none;"><i class="fas fa-check"></i> Saved</span>
+            </span>
+        </label>
+    </div>
+
+    {% if not sessions %}
+    <div class="text-center text-muted py-5">No practice sessions yet. Finish a practice interview and it will appear here.</div>
+    {% endif %}
+
+    {% for s in sessions %}
+    <details class="mb-3 p-3" style="border:1px solid var(--border); border-radius:12px; background:#fff;">
+        <summary style="cursor:pointer; list-style:none;">
+            <div class="d-flex justify-content-between align-items-center">
+                <div>
+                    <div class="fw-semibold">{{ s.job_title or 'Practice interview' }}</div>
+                    <div class="text-muted" style="font-size:0.78rem;">
+                        {{ s.created_at.strftime('%b %d, %Y') if s.created_at else '' }} &middot; {{ 'Live conversation' if s.mode == 'live' else 'Recorded answers' }}
+                    </div>
+                </div>
+                <span class="text-muted" style="font-size:0.8rem;">View <i class="fas fa-chevron-down ms-1"></i></span>
+            </div>
+        </summary>
+        <div class="mt-3">
+            {% for t in s.transcript %}
+            <p class="mb-2" style="font-size:0.88rem;"><strong>{{ 'Interviewer' if t.role == 'assistant' else 'You' }}:</strong> {{ t.content }}</p>
+            {% endfor %}
+            {% if s.coaching %}
+            <hr>
+            <div class="fw-semibold mb-1">Feedback</div>
+            {% for key, value in s.coaching.items() %}
+                {% if value is string %}
+                <p class="mb-1" style="font-size:0.85rem;"><strong>{{ key|replace('_', ' ')|title }}:</strong> {{ value }}</p>
+                {% elif value is iterable and value is not mapping %}
+                <p class="mb-0" style="font-size:0.85rem;"><strong>{{ key|replace('_', ' ')|title }}:</strong></p>
+                <ul style="font-size:0.85rem;">{% for item in value %}<li>{{ item if item is string else item|tojson }}</li>{% endfor %}</ul>
+                {% endif %}
+            {% endfor %}
+            {% endif %}
+            <form method="POST" action="{{ url_for('candidate.delete_practice_session', session_id=s.id) }}" onsubmit="return confirm('Delete this practice session?');" class="mt-2">
+                <button class="btn btn-outline-danger btn-sm"><i class="fas fa-trash me-1"></i>Delete this session</button>
+            </form>
+        </div>
+    </details>
+    {% endfor %}
+</div>
+<script>
+document.getElementById('dataConsent').addEventListener('change', async function () {
+    const body = new URLSearchParams({ consent: this.checked ? '1' : '0' });
+    try {
+        const r = await fetch("{{ url_for('candidate.set_data_consent') }}", { method: 'POST', body });
+        if (!r.ok) throw new Error();
+        const el = document.getElementById('consentSaved'); el.style.display = ''; setTimeout(() => el.style.display = 'none', 2000);
+    } catch (e) { this.checked = !this.checked; alert("Couldn't save that setting. Please try again."); }
+});
+</script>
+{% endblock %}

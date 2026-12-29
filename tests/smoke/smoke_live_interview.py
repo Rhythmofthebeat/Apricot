@@ -68,9 +68,9 @@ with c.session_transaction() as s:
 base = f"/jobs/{JID}/apply/{AID}"
 
 r = c.get(base + "/interview")
-check("page offers the live option", r.status_code == 200 and b"Start a live conversation" in r.data, r.status_code)
+check("page offers the live option", r.status_code == 200 and b"Start live interview" in r.data, r.status_code)
 r = c.get(f"/jobs/{J2}/apply/{A2}/interview")
-check("camera-required job has no live option", r.status_code == 200 and b"Start a live conversation" not in r.data)
+check("camera-required job has no live option", r.status_code == 200 and b"Start live interview" not in r.data)
 check("camera-required job refuses live start",
       c.post(f"/jobs/{J2}/apply/{A2}/interview-live/start", json={"sdp": "x"}).status_code == 409)
 

@@ -162,7 +162,7 @@
                 <div style="background:var(--bg); border-radius:999px; height:8px; margin-bottom:4px; overflow:hidden;">
                     <div id="progressBar" style="height:100%; width:0%; background:var(--primary); border-radius:999px; transition:width 0.5s ease;"></div>
                 </div>
-                <div class="mb-4" style="font-size:0.75rem; color:var(--text-muted);">an estimate - follow-up questions can change it</div>
+                <div class="mb-4" style="font-size:0.75rem; color:var(--text-muted);">a rough estimate - it adapts to your answers</div>
 
                 <div class="mt-4 pt-3" style="border-top:1px solid var(--border); font-size:0.78rem; color:var(--text-muted); line-height:1.5;">
                     <i class="fas fa-circle-info me-1"></i>
@@ -212,12 +212,19 @@
                 </div>
                 <div class="d-flex gap-3 mb-3 align-items-start">
                     <i class="fas fa-clock text-primary mt-1" style="width:18px; flex-shrink:0;"></i>
-                    <span class="small"><strong>Allow 10–15 minutes.</strong> The AI will ask {{ {'short':'3–5','standard':'5–8','thorough':'8–12'}.get(job.interview_length,'5–8') }} questions, then wrap up when it has enough information.</span>
+                    <span class="small"><strong>Allow 10–15 minutes.</strong> The interviewer asks follow-ups based on your answers and wraps up when it has enough information.</span>
                 </div>
                 <div class="d-flex gap-3 align-items-start">
                     <i class="fas fa-triangle-exclamation" style="color:var(--warning); width:18px; flex-shrink:0; margin-top:2px;"></i>
                     <span class="small"><strong>One submission only.</strong> You can save and resume, but the final interview can only be submitted once.</span>
                 </div>
+            </div>
+            <div class="d-flex gap-3 mb-3 align-items-start">
+                <i class="fas fa-hand-holding-heart text-primary mt-1" style="width:18px; flex-shrink:0;"></i>
+                <label class="d-flex align-items-start gap-2 mb-0" style="cursor:pointer;">
+                    <input type="checkbox" class="mt-1" id="dataConsentBox" {{ 'checked' if data_consent }}>
+                    <span class="small"><strong>Help improve Avants (optional).</strong> Let us use my resume, interview and practice data - with my name, email, phone and links removed - to improve interviews and our AI. Off unless ticked, and it has no effect on this application. You can change it any time under <a href="{{ url_for('candidate.practice_history') }}" target="_blank">My practice sessions</a>.</span>
+                </label>
             </div>
             <div id="cameraError" style="display:none;" class="alert alert-warning text-start mb-3" style="font-size:0.85rem;">
                 {% if job.camera_required %}
@@ -380,11 +387,14 @@ const progressBar = document.getElementById("progressBar");
 const progressPct = document.getElementById("progressPct");
 
 // The interview is open-ended - the AI ends it when it has enough to assess
-// you - so progress is an estimate of questions left, never an exact figure.
+// you - so progress is only a rough feel in words, never a count of questions.
 function estimateLeftText(current, total) {
-    const left = total - current;
-    if (left <= 0) return "Almost done";
-    return left === 1 ? "About 1 question left" : `About ${left} questions left`;
+    // A rough feel for progress only - never how many questions there are or are left.
+    const f = current / total;
+    if (f < 0.2) return "Just getting started";
+    if (f < 0.5) return "Making good progress";
+    if (f < 0.8) return "More than halfway";
+    return "Nearly done";
 }
 
 function updateProgress(current) {
@@ -556,8 +566,10 @@ function startTalkingAnimation(audioEl) {
     }
 }
 
-function setQuestion(text, audioUrl) {
-    questionNum++;
+let retryCount = 0;   // consecutive times we had to ask for the same answer again
+
+function setQuestion(text, audioUrl, isRetry) {
+    if (!isRetry) questionNum++;     // a re-ask is the same question, not progress
     currentQuestion = text;
     // progressLabel's job was just the initial "Connecting..." status -
     // once a question is showing, progress lives entirely in the sidebar's
@@ -693,6 +705,7 @@ async function sendTurn(mediaBlob, hasVideo) {
     formData.append("history", JSON.stringify(history));
     formData.append("wrap_up", "false");
     formData.append("has_video", hasVideo ? "true" : "false");
+    formData.append("retry_count", String(retryCount));
     if (videoPath) formData.append("video_path", videoPath);
 
     const response = await fetch(chatUrl, { method: "POST", body: formData });
@@ -821,6 +834,14 @@ async function onRecordingStop() {
 
     try {
         const result = await sendTurn(blob, recordingHasVideo);
+        if (result.retry) {
+            // Nothing usable was captured: the interviewer asks again, history is untouched.
+            retryCount++;
+            if (savingAndExiting) { await saveSessionAndExit(); return; }
+            setQuestion(result.reply, result.reply_audio_url, true);
+            return;
+        }
+        retryCount = 0;
         history.push({ role: "user", content: result.transcribed_answer });
         history.push({ role: "assistant", content: result.reply });
 
@@ -1152,7 +1173,7 @@ async function beginLiveInterview() {
             // The interviewer speaks first, and says up front that it is an AI.
             liveDC.send(JSON.stringify({
                 type: "response.create",
-                response: { instructions: "Speak in English. Greet the candidate warmly in one or two short sentences, say plainly that you are an AI interviewer running a real screening interview for the " + {{ job.title|tojson }} + " role (this is not practice), then ask your first question." },
+                response: { instructions: "Speak in English. Your greeting MUST begin with these exact words: \"Hi, I'm Sam, an AI interviewer.\" Then, in one more short sentence, say this is a real screening interview for the " + {{ job.title|tojson }} + " role (not practice), and ask your first question." },
             }));
         });
         livePC.onconnectionstatechange = () => {
@@ -1214,5 +1235,11 @@ async function finishLive() {
 }
 
 window.addEventListener("beforeunload", () => { if (liveActive && !liveFinished) teardownLive(); });
+
+document.getElementById('dataConsentBox')?.addEventListener('change', function () {
+    fetch("{{ url_for('candidate.set_data_consent') }}", { method: 'POST', body: new URLSearchParams({ consent: this.checked ? '1' : '0' }) })
+        .then(r => { if (!r.ok) throw new Error(); }).catch(() => { this.checked = !this.checked; alert("Couldn't save that setting. Please try again."); });
+});
+
 </script>
 {% endblock %}

@@ -200,7 +200,16 @@
                         </div>
                         <div>
                             <div class="fw-semibold" style="margin-bottom:2px;">Zero stakes</div>
-                            <div class="text-muted" style="font-size:0.82rem;">Your answers are never saved, scored, or shown to anyone. Repeat as many times as you want.</div>
+                            <div class="text-muted" style="font-size:0.82rem;">Practice never counts for an application and is never shown to employers. Finished sessions are saved to <a href="{{ url_for('candidate.practice_history') }}" target="_blank">your own account</a> so you can review them - and delete them. Repeat as many times as you want.</div>
+                        </div>
+                    </div>
+                    <div class="tip-row">
+                        <div class="tip-icon" style="background:var(--primary-soft); color:var(--primary);"><i class="fas fa-hand-holding-heart"></i></div>
+                        <div>
+                            <label class="d-flex align-items-start gap-2 mb-0" style="cursor:pointer;">
+                                <input type="checkbox" class="mt-1" id="dataConsentBox" {{ 'checked' if data_consent }}>
+                                <span class="text-muted" style="font-size:0.8rem;"><strong class="text-body">Help improve Avants (optional).</strong> Let us use my resume, interview and practice data - with my name, email, phone and links removed - to improve interviews and our AI. Off unless ticked; no effect on any application; change it any time in <a href="{{ url_for('candidate.practice_history') }}" target="_blank">My practice sessions</a>.</span>
+                            </label>
                         </div>
                     </div>
                     <div class="tip-row">
@@ -848,9 +857,10 @@ let currentQuestionAudio = null;
 function updateProgressEstimate() {
     const fill = Math.min(questionNum / ESTIMATED_Q, 0.95);
     progressBar.style.width = Math.round(fill * 100) + '%';
-    const left = ESTIMATED_Q - questionNum;
-    progressFraction.textContent = `Question ${questionNum}`;
-    progressPct.textContent = left <= 0 ? 'Almost done' : (left === 1 ? '~1 question left' : `~${left} questions left`);
+    // A rough feel only - never how many questions there are or are left.
+    const f = questionNum / ESTIMATED_Q;
+    progressFraction.textContent = '';
+    progressPct.textContent = f < 0.2 ? 'Just getting started' : f < 0.5 ? 'Making good progress' : f < 0.8 ? 'More than halfway' : 'Nearly done';
 }
 
 function setQuestion(text, audioUrl) {
@@ -1266,6 +1276,12 @@ async function finishLive() {
         document.getElementById('liveRetryBtn').style.display = '';
     }
 }
+
+
+document.getElementById('dataConsentBox')?.addEventListener('change', function () {
+    fetch("{{ url_for('candidate.set_data_consent') }}", { method: 'POST', body: new URLSearchParams({ consent: this.checked ? '1' : '0' }) })
+        .then(r => { if (!r.ok) throw new Error(); }).catch(() => { this.checked = !this.checked; alert("Couldn't save that setting. Please try again."); });
+});
 
 window.addEventListener('beforeunload', teardownLive);
 </script>

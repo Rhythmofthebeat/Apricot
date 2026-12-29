@@ -4,15 +4,16 @@ import logging
 from datetime import datetime, timezone
 
 import stripe
-from flask import Blueprint, render_template, redirect, url_for, request, flash, abort, Response, current_app
+from flask import Blueprint, render_template, redirect, url_for, request, flash, abort, Response, current_app, stream_with_context
 from flask_login import login_required, current_user
 import credential_storage
+import candidate_data
 from . import db
 from .models import (
     EarnTask, TaskSubmission, User, EARN_DOMAINS, ContractorProfile, Company, Job, CompanyMember,
     Application, Feedback, FeedbackInsight, SavedJob, MeetingProposal, MeetingRoom, Message,
     EmployerSubscription, CompanyInvite, DeletedJob, Referral, ExpertCredential, DataRequest,
-    ContractorPayout, BuyerCreditEntry, DataBuyer,
+    ContractorPayout, BuyerCreditEntry, DataBuyer, PracticeSession, DataUseConsent, CandidateProfile,
 )
 from .dataset_export import shape_submission, consented_user_ids
 from .expert_verification import TIERS
@@ -31,6 +32,73 @@ admin_bp = Blueprint('admin_bp', __name__)
 def _require_admin():
     if not current_user.is_authenticated or not current_user.is_admin:
         abort(403)
+
+
+# ------------------------------------------------ #
+# ------- OPT-IN CANDIDATE DATASET (internal) ---- #
+# ------------------------------------------------ #
+
+@admin_bp.route('/admin/candidate-dataset.jsonl')
+@login_required
+def candidate_dataset():
+    """Practice sessions, real-interview transcripts and resumes from candidates who OPTED IN
+    (DataUseConsent at the current wording version) - nobody else. Names, emails, phone numbers,
+    links and addresses are stripped, and each person is a one-way pseudonym. Scrubbing is
+    best-effort, so this is for internal analysis / model improvement; do not sell or hand it to
+    third parties as "anonymous" without a stronger review and your privacy policy covering it.
+    ?kind=practice|interview|resume to limit; ?limit=N (default 2000 per kind)."""
+    _require_admin()
+    kind = request.args.get('kind', 'all')
+    limit = max(1, min(request.args.get('limit', 2000, type=int), 20000))
+    secret = current_app.config['SECRET_KEY']
+    consenting = {c.user_id for c in DataUseConsent.query.filter_by(version=candidate_data.CONSENT_VERSION).all()}
+    users = {u.id: u for u in User.query.filter(User.id.in_(consenting)).all()} if consenting else {}
+
+    def names_for(uid):
+        u = users.get(uid)
+        return candidate_data.name_hints(u.first_name if u else None, u.email if u else None)
+
+    def lines():
+        counts = {"practice": 0, "interview": 0, "resume": 0}
+        if consenting and kind in ('all', 'practice'):
+            for ps in (PracticeSession.query.filter(PracticeSession.user_id.in_(consenting))
+                       .order_by(PracticeSession.id).limit(limit)):
+                names = names_for(ps.user_id)
+                try:
+                    turns, coaching = json.loads(ps.transcript), (json.loads(ps.coaching) if ps.coaching else None)
+                except (ValueError, TypeError):
+                    continue
+                counts["practice"] += 1
+                yield json.dumps(candidate_data.record(
+                    "practice_session", ps.user_id, secret, names, job_title=ps.job_title, mode=ps.mode,
+                    turns=candidate_data.scrub_turns(turns, names), coaching=candidate_data.scrub_obj(coaching, names))) + "\n"
+        if consenting and kind in ('all', 'interview'):
+            for a in (Application.query.filter(Application.candidate_user_id.in_(consenting),
+                                               Application.interview_transcript.isnot(None))
+                      .order_by(Application.id).limit(limit)):
+                names = names_for(a.candidate_user_id)
+                counts["interview"] += 1
+                yield json.dumps(candidate_data.record(
+                    "interview", a.candidate_user_id, secret, names,
+                    job_title=(a.job.title if a.job else None), verdict=a.interview_verdict,
+                    transcript=a.interview_transcript)) + "\n"
+        if consenting and kind in ('all', 'resume'):
+            seen = set()
+            profiles = CandidateProfile.query.filter(CandidateProfile.user_id.in_(consenting),
+                                                     CandidateProfile.resume_text.isnot(None)).limit(limit).all()
+            apps = (Application.query.filter(Application.candidate_user_id.in_(consenting))
+                    .order_by(Application.id).limit(limit).all())
+            for uid, text in [(p.user_id, p.resume_text) for p in profiles] + [(a.candidate_user_id, a.resume_text) for a in apps]:
+                if not text or text.strip() in ('', '[deleted]') or (uid, hash(text)) in seen:
+                    continue
+                seen.add((uid, hash(text)))
+                counts["resume"] += 1
+                yield json.dumps(candidate_data.record("resume", uid, secret, names_for(uid), text=text)) + "\n"
+        logger.info("Candidate dataset exported by admin %s: %s (opted-in candidates: %s)", current_user.id, counts, len(consenting))
+
+    # stream_with_context: the rows are read lazily while the response streams, after the view returned
+    return Response(stream_with_context(lines()), mimetype="application/x-ndjson",
+                    headers={"Content-Disposition": "attachment; filename=candidate-dataset.jsonl"})
 
 
 # ------------------------------------------------ #

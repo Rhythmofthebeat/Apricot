@@ -686,3 +686,27 @@ class FeedbackInsight(db.Model):
     recommendations = db.Column(db.Text)  # JSON list of {title, detail}
     feedback_count = db.Column(db.Integer, nullable=False, default=0)
     generated_at = db.Column(db.DateTime(timezone=True), default=func.now())
+
+
+class PracticeSession(db.Model):
+    """A finished practice interview, saved to the candidate's OWN account so they can
+    review it (and delete it). Never shown to employers. Only enters any wider dataset
+    if the candidate also gave DataUseConsent."""
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    job_id = db.Column(db.Integer)                      # which job's practice (no FK: jobs can be deleted)
+    job_title = db.Column(db.String(200))
+    mode = db.Column(db.String(10), nullable=False, default="recorded")    # recorded | live
+    transcript = db.Column(db.Text, nullable=False)     # JSON list of {role, content}
+    coaching = db.Column(db.Text)                       # JSON coaching report, if one was generated
+    created_at = db.Column(db.DateTime(timezone=True), default=func.now(), index=True)
+
+
+class DataUseConsent(db.Model):
+    """A candidate's separate, optional agreement that their resume, interview and practice
+    data may be used - anonymised - to improve the product and its AI, beyond running their
+    own application. One row = opted in at that wording version. Delete the row = withdrawn."""
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, unique=True)
+    version = db.Column(db.String(10), nullable=False)
+    granted_at = db.Column(db.DateTime(timezone=True), default=func.now())

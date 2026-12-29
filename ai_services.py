@@ -979,11 +979,13 @@ def build_interview_system_prompt(role, job_description, force_conclude=False,
         )
 
     practice_note = (
-        "\nThis is a PRACTICE run - the candidate is rehearsing before their real interview, nothing here is "
-        "saved or scored for a real hiring decision. Still run it like a real screen, but make every question "
-        "concrete and specific to THIS job description (name the actual tools, responsibilities, or requirements "
-        "it mentions) rather than a generic template question that could apply to any role. A candidate "
-        "practicing should walk away knowing what this specific interview will actually probe.\n"
+        "\nThis is a PRACTICE run - the candidate is rehearsing, nothing here is scored for a real hiring "
+        "decision. Run it like a real recruiter screen, but ask GENERAL questions of the kind this type of role "
+        "usually gets: motivation and fit, teamwork, handling pressure and disagreement, problem solving, "
+        "strengths and weaknesses, a typical situational question, and a couple of common questions for the "
+        "role's field. Take the field from the role title; use the job description only to get the general "
+        "domain right. Do NOT try to reproduce any particular employer's real interview, wording or "
+        "priorities - practice must not reveal or resemble the real one.\n"
     ) if practice_mode else ""
 
     system_prompt = (
@@ -1005,7 +1007,17 @@ def build_interview_system_prompt(role, job_description, force_conclude=False,
         "(verbatim or lightly reworded to fit the flow) in addition to the structure above.\n\n"
         "Guidelines:\n"
         "- Ask exactly one question per turn. No preamble, no encouragement, no filler.\n"
+        "- BEFORE choosing your next question, check the candidate's LAST answer against every conditional instruction "
+        "in the employer's guidance (e.g. \"if they mention X, ask Y\"). If one is triggered, your very next question "
+        "MUST be the follow-up it asks for - it takes priority over the written question list and the usual order. "
+        "Return to the written questions afterwards, and make sure all of them still get asked.\n"
         "- If the candidate's answer is vague, demand a specific number, example, or outcome before moving on.\n"
+        "- After EVERY answer, first judge whether it is COMPLETE: it must give real substance for what was asked. It is "
+        "INCOMPLETE if it trails off or ends mid-sentence, is just a fragment (for example only a job title or "
+        "\"about five years\" when you asked for a project or an example), was inaudible, or doesn't address the "
+        "question. If it is incomplete, do NOT move on and do NOT start a new topic: say, in one short sentence, that "
+        "it seems to have cut off or didn't quite cover the question, and ask them to answer that same question "
+        "again, in full. Do this at most once per question; after the retry, continue normally.\n"
         f"{decision_rule}"
         f"{live_note}"
         f"{_conduct_rules('call end_interview' if live else 'end with the verdict format above')}"
