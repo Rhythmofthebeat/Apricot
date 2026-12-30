@@ -7,7 +7,7 @@ load_dotenv()
 class Config:
     # Real public domain used to build links sent in emails - never inferred
     # from the triggering request's Host header (see email_utils.external_url).
-    PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "https://apricot-u9ap.onrender.com")
+    PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "https://avants.ai")
     OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
     DAILY_API_KEY = os.getenv("DAILY_API_KEY")
     STRIPE_SECRET_KEY = os.getenv("STRIPE_SECRET_KEY")
@@ -24,8 +24,18 @@ class Config:
     # bills per minute of audio, unlike the record-then-reply interview.
     LIVE_INTERVIEW_ENABLED = os.getenv("LIVE_INTERVIEW_ENABLED", "false").lower() == "true"
     OPENAI_REALTIME_MODEL = os.getenv("OPENAI_REALTIME_MODEL", "gpt-realtime")
-    OPENAI_REALTIME_VOICE = os.getenv("OPENAI_REALTIME_VOICE", "marin")
+    OPENAI_REALTIME_VOICE = os.getenv("OPENAI_REALTIME_VOICE", "cedar")  # male, to match the interviewer photo
     LIVE_INTERVIEW_MAX_SECONDS = int(os.getenv("LIVE_INTERVIEW_MAX_SECONDS", "1200"))
+    # Most live interviews allowed at once on this server. Each is a paid audio
+    # session, so this is also the ceiling on how fast cost can run away; past it
+    # candidates are offered the recorded interview instead.
+    LIVE_INTERVIEW_MAX_CONCURRENT = int(os.getenv("LIVE_INTERVIEW_MAX_CONCURRENT", "25"))
+    # Photo-real video interviewer (Simli). Optional: with no key the drawn avatar is used.
+    # The key never leaves the server; the browser only gets a 5-minute session token.
+    SIMLI_API_KEY = os.getenv("SIMLI_API_KEY")
+    SIMLI_ENABLED = os.getenv("SIMLI_ENABLED", "true").lower() == "true"
+    # Default: "Daniel" (a Simli stock face). Swap by setting SIMLI_FACE_ID.
+    SIMLI_FACE_ID = os.getenv("SIMLI_FACE_ID", "03ce3ee8-db97-4150-a333-8f643d48fee9")
     MAIL_SERVER = os.getenv("MAIL_SERVER", "smtp.gmail.com")
     MAIL_PORT = int(os.getenv("MAIL_PORT", "587"))
     MAIL_USE_TLS = True

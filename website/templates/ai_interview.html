@@ -64,6 +64,12 @@
     .interview-avatar.speaking {
         animation: speakPulse 1s infinite;
     }
+    /* The drawn interviewer: bigger, and no pulsing ring - its mouth and eyes do the talking. */
+    .interview-avatar.svg-avatar {
+        width: 176px; height: 176px; margin: 0 auto 14px;
+        background: none; box-shadow: 0 2px 14px rgba(79, 70, 229, 0.16);
+    }
+    .interview-avatar.svg-avatar.speaking { animation: none; }
     @keyframes speakPulse {
         0% { box-shadow: 0 0 0 0 rgba(79, 70, 229, 0.4); }
         70% { box-shadow: 0 0 0 18px rgba(79, 70, 229, 0); }
@@ -156,7 +162,7 @@
                 <div style="background:var(--bg); border-radius:999px; height:8px; margin-bottom:4px; overflow:hidden;">
                     <div id="progressBar" style="height:100%; width:0%; background:var(--primary); border-radius:999px; transition:width 0.5s ease;"></div>
                 </div>
-                <div class="mb-4" style="font-size:0.75rem; color:var(--text-muted);">an estimate - follow-up questions can change it</div>
+                <div class="mb-4" style="font-size:0.75rem; color:var(--text-muted);">a rough estimate - it adapts to your answers</div>
 
                 <div class="mt-4 pt-3" style="border-top:1px solid var(--border); font-size:0.78rem; color:var(--text-muted); line-height:1.5;">
                     <i class="fas fa-circle-info me-1"></i>
@@ -206,12 +212,19 @@
                 </div>
                 <div class="d-flex gap-3 mb-3 align-items-start">
                     <i class="fas fa-clock text-primary mt-1" style="width:18px; flex-shrink:0;"></i>
-                    <span class="small"><strong>Allow 10–15 minutes.</strong> The AI will ask {{ {'short':'3–5','standard':'5–8','thorough':'8–12'}.get(job.interview_length,'5–8') }} questions, then wrap up when it has enough information.</span>
+                    <span class="small"><strong>Allow 10–15 minutes.</strong> The interviewer asks follow-ups based on your answers and wraps up when it has enough information.</span>
                 </div>
                 <div class="d-flex gap-3 align-items-start">
                     <i class="fas fa-triangle-exclamation" style="color:var(--warning); width:18px; flex-shrink:0; margin-top:2px;"></i>
                     <span class="small"><strong>One submission only.</strong> You can save and resume, but the final interview can only be submitted once.</span>
                 </div>
+            </div>
+            <div class="d-flex gap-3 mb-3 align-items-start">
+                <i class="fas fa-hand-holding-heart text-primary mt-1" style="width:18px; flex-shrink:0;"></i>
+                <label class="d-flex align-items-start gap-2 mb-0" style="cursor:pointer;">
+                    <input type="checkbox" class="mt-1" id="dataConsentBox" {{ 'checked' if data_consent }}>
+                    <span class="small"><strong>Help improve Avants (optional).</strong> Let us use my resume, interview and practice data - with my name, email, phone and links removed - to improve interviews and our AI. Off unless ticked, and it has no effect on this application. You can change it any time under <a href="{{ url_for('candidate.practice_history') }}" target="_blank">My practice sessions</a>.</span>
+                </label>
             </div>
             <div id="cameraError" style="display:none;" class="alert alert-warning text-start mb-3" style="font-size:0.85rem;">
                 {% if job.camera_required %}
@@ -220,7 +233,22 @@
                 <i class="fas fa-video-slash me-2"></i><strong>Camera access denied or unavailable.</strong> Starting with audio only instead.
                 {% endif %}
             </div>
-            <button class="btn btn-primary btn-lg" id="startInterviewBtn" onclick="beginInterview(true)">
+            {% if live_available %}
+            <div class="p-3 mb-3" style="border:2px solid var(--success); border-radius:12px; background:#f0fdf4;">
+                <div class="fw-bold mb-1" style="color:#065f46;"><i class="fas fa-headset me-2"></i>Live interview with a video interviewer</div>
+                <button class="btn btn-success btn-lg" id="startLiveBtn" onclick="beginLiveInterview()">
+                    <i class="fas fa-microphone me-2"></i> Start live interview
+                </button>
+                <p class="text-muted mt-2 mb-0" style="font-size:0.8rem;">
+                    Talk with the AI interviewer like a real call - no buttons, and you can interrupt. Your browser will ask to use your <strong>microphone</strong> - click <strong>Allow</strong>. Audio only (no camera). Use a quiet room, ideally with headphones.
+                </p>
+                <p class="text-muted mt-1 mb-0" style="font-size:0.74rem;">
+                    <i class="fas fa-lock me-1"></i>By starting, you agree that your voice is sent to our AI provider (OpenAI) to run the interview, and that what you say is transcribed and shared with the employer. You'll be told it's an AI. We keep the transcript, not an audio recording.
+                </p>
+            </div>
+            <div class="text-muted mb-2" style="font-size:0.8rem;">Or take the recorded version, answering one question at a time:</div>
+            {% endif %}
+            <button class="btn {{ 'btn-outline-primary' if live_available else 'btn-primary btn-lg' }}" id="startInterviewBtn" onclick="beginInterview(true)">
                 <i class="fas fa-video me-2"></i> {{ 'Allow Camera & Resume' if saved_session else 'Allow Camera & Start' }}
             </button>
             {% if not job.camera_required %}
@@ -241,17 +269,25 @@
             <!-- Live interview stage -->
             <div id="interviewStage">
                 <p class="interview-progress" id="progressLabel">Connecting...</p>
-                <div class="interview-avatar" id="avatar">
-                    <img src="{{ url_for('static', filename='interviewer/interviewer-1.png') }}" alt="AI interviewer" class="avatar-photo" id="avatarPhoto">
-                    <div class="avatar-waveform" id="avatarWaveform">
-                        <span></span><span></span><span></span><span></span><span></span>
-                    </div>
-                </div>
+                <div class="interview-avatar svg-avatar" id="avatar" aria-live="off"></div>
+                <p class="text-muted mb-2" style="font-size:0.8rem; letter-spacing:0.02em;">Sam &middot; AI interviewer</p>
                 <h2 class="interview-question" id="questionText">One moment...</h2>
+
+                <div id="liveControls" style="display:none;">
+                    <p class="record-status" id="liveStatus">Connecting…</p>
+                    <button id="liveEndBtn" class="btn btn-outline-secondary btn-sm" onclick="endLiveInterview()">
+                        <i class="fas fa-flag-checkered me-1"></i> End interview
+                    </button>
+                    <p class="text-muted mt-2" style="font-size:0.72rem;">Ending submits your interview for review - it can only be submitted once.</p>
+                </div>
 
                 <div id="recordSection" style="display:none;">
                     <button id="recordBtn" class="record-btn"><i class="fas fa-microphone"></i></button>
                     <p class="record-status" id="recordStatus">Tap to record your answer</p>
+                    <label class="d-inline-flex align-items-center gap-2 text-muted" style="font-size:0.78rem; cursor:pointer;">
+                        <input type="checkbox" id="handsFreeToggle" checked>
+                        Hands-free: start listening after each question, and send when you pause
+                    </label>
                     <div class="mt-3 d-flex gap-2 justify-content-center">
                         <button id="saveExitBtn" class="btn btn-outline-secondary btn-sm">
                             <i class="fas fa-floppy-disk me-1"></i> Save &amp; Exit
@@ -289,6 +325,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', filename='interviewer/avatar.js') }}"></script>
 <script>
 const chatUrl = "{{ url_for('candidate.interview_chat', job_id=job.id, application_id=application.id) }}";
 const answerUploadUrlEndpoint = "{{ url_for('candidate.interview_answer_upload_url', job_id=job.id, application_id=application.id) }}";
@@ -336,6 +373,7 @@ let recordingHasVideo = false;
 const ESTIMATED_TOTAL = {{ estimated_total|default(7) }};
 
 const avatar = document.getElementById("avatar");
+const sam = new InterviewerAvatar(avatar);   // the drawn interviewer; see static/interviewer/avatar.js
 const avatarPhoto = document.getElementById("avatarPhoto");
 const waveformBars = document.querySelectorAll("#avatarWaveform span");
 const questionText = document.getElementById("questionText");
@@ -349,11 +387,14 @@ const progressBar = document.getElementById("progressBar");
 const progressPct = document.getElementById("progressPct");
 
 // The interview is open-ended - the AI ends it when it has enough to assess
-// you - so progress is an estimate of questions left, never an exact figure.
+// you - so progress is only a rough feel in words, never a count of questions.
 function estimateLeftText(current, total) {
-    const left = total - current;
-    if (left <= 0) return "Almost done";
-    return left === 1 ? "About 1 question left" : `About ${left} questions left`;
+    // A rough feel for progress only - never how many questions there are or are left.
+    const f = current / total;
+    if (f < 0.2) return "Just getting started";
+    if (f < 0.5) return "Making good progress";
+    if (f < 0.8) return "More than halfway";
+    return "Nearly done";
 }
 
 function updateProgress(current) {
@@ -378,6 +419,89 @@ function unlockRecording() {
     if (concluded) return;
     recordBtn.disabled = false;
     recordStatus.textContent = "Tap to record your answer";
+    if (handsFreeOn() && !savingAndExiting && !isRecording) startRecording();
+}
+
+// --- Hands-free turn-taking ---
+// After each question finishes, recording starts by itself; once the candidate
+// has spoken and then paused, it stops and submits - no button taps, so it
+// plays like a conversation. The manual button always still works. A pause
+// only counts after real speech, so thinking silence never submits an empty
+// answer, and the pause is generous because considered answers are normal.
+const SILENCE_MS_TO_SUBMIT = 3000;
+const SPEECH_MS_REQUIRED = 800;
+const SPEECH_RMS_THRESHOLD = 0.02;
+let vadRAF = null, vadSource = null, vadAnalyser = null;
+
+function handsFreeOn() {
+    const t = document.getElementById("handsFreeToggle");
+    return !!(t && t.checked);
+}
+
+function stopSilenceWatch() {
+    if (vadRAF) { cancelAnimationFrame(vadRAF); vadRAF = null; }
+    if (vadSource) { try { vadSource.disconnect(); } catch (e) {} vadSource = null; }
+    vadAnalyser = null;
+}
+
+function startSilenceWatch(stream) {
+    stopSilenceWatch();
+    const ctx = getAudioContext();
+    const tracks = stream.getAudioTracks();
+    if (!ctx || !tracks.length) return; // no VAD available - the button still works
+    try {
+        vadSource = ctx.createMediaStreamSource(new MediaStream(tracks));
+        vadAnalyser = ctx.createAnalyser();
+        vadAnalyser.fftSize = 1024;
+        vadSource.connect(vadAnalyser);
+    } catch (e) { stopSilenceWatch(); return; }
+
+    const buf = new Float32Array(vadAnalyser.fftSize);
+    let speechMs = 0, quietMs = 0, last = performance.now();
+    const tick = (now) => {
+        if (!isRecording || !vadAnalyser) return;
+        const dt = now - last; last = now;
+        vadAnalyser.getFloatTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+        const rms = Math.sqrt(sum / buf.length);
+        if (rms > SPEECH_RMS_THRESHOLD) { speechMs += dt; quietMs = 0; }
+        else if (speechMs >= SPEECH_MS_REQUIRED) { quietMs += dt; }
+        if (handsFreeOn() && speechMs >= SPEECH_MS_REQUIRED && quietMs >= SILENCE_MS_TO_SUBMIT) {
+            stopRecording();
+            return;
+        }
+        vadRAF = requestAnimationFrame(tick);
+    };
+    vadRAF = requestAnimationFrame(tick);
+}
+
+async function startRecording() {
+    if (concluded || isRecording) return;
+    if (!mediaRecorder) {
+        const ok = await setupRecorder();
+        if (!ok) return;
+    }
+    audioChunks = [];
+    mediaRecorder.start(1000);
+    isRecording = true;
+    recordBtn.classList.add("recording");
+    recordBtn.innerHTML = '<i class="fas fa-stop"></i>';
+    recordStatus.textContent = handsFreeOn()
+        ? "Listening… answer naturally, I'll send it when you pause (or tap to send now)"
+        : "Recording... tap to stop";
+    startSilenceWatch(mediaRecorder.stream);
+    sam.setState("listening");
+}
+
+function stopRecording() {
+    stopSilenceWatch();
+    if (!isRecording) return;
+    mediaRecorder.stop();
+    isRecording = false;
+    recordBtn.classList.remove("recording");
+    recordBtn.innerHTML = '<i class="fas fa-microphone"></i>';
+    sam.setState("thinking");
 }
 
 // --- Audio-reactive "talking" animation for the AI interviewer avatar ---
@@ -415,6 +539,7 @@ function animateTalking(analyser, data) {
 }
 
 function stopTalkingAnimation() {
+    sam.useAnalyser(null); sam.setState("idle");
     if (talkingRAF) {
         cancelAnimationFrame(talkingRAF);
         talkingRAF = null;
@@ -432,6 +557,7 @@ function startTalkingAnimation(audioEl) {
         analyser.fftSize = 64;
         source.connect(analyser);
         analyser.connect(ctx.destination);
+        sam.useAnalyser(analyser); sam.setState("speaking");
         const data = new Uint8Array(analyser.frequencyBinCount);
         animateTalking(analyser, data);
     } catch (e) {
@@ -440,8 +566,10 @@ function startTalkingAnimation(audioEl) {
     }
 }
 
-function setQuestion(text, audioUrl) {
-    questionNum++;
+let retryCount = 0;   // consecutive times we had to ask for the same answer again
+
+function setQuestion(text, audioUrl, isRetry) {
+    if (!isRetry) questionNum++;     // a re-ask is the same question, not progress
     currentQuestion = text;
     // progressLabel's job was just the initial "Connecting..." status -
     // once a question is showing, progress lives entirely in the sidebar's
@@ -577,6 +705,7 @@ async function sendTurn(mediaBlob, hasVideo) {
     formData.append("history", JSON.stringify(history));
     formData.append("wrap_up", "false");
     formData.append("has_video", hasVideo ? "true" : "false");
+    formData.append("retry_count", String(retryCount));
     if (videoPath) formData.append("video_path", videoPath);
 
     const response = await fetch(chatUrl, { method: "POST", body: formData });
@@ -640,6 +769,7 @@ document.getElementById("saveExitBtn").addEventListener("click", async () => {
         const btn = document.getElementById("saveExitBtn");
         btn.disabled = true;
         btn.innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i> Saving...';
+        stopSilenceWatch();
         mediaRecorder.stop();
         isRecording = false;
         recordBtn.classList.remove("recording");
@@ -704,6 +834,14 @@ async function onRecordingStop() {
 
     try {
         const result = await sendTurn(blob, recordingHasVideo);
+        if (result.retry) {
+            // Nothing usable was captured: the interviewer asks again, history is untouched.
+            retryCount++;
+            if (savingAndExiting) { await saveSessionAndExit(); return; }
+            setQuestion(result.reply, result.reply_audio_url, true);
+            return;
+        }
+        retryCount = 0;
         history.push({ role: "user", content: result.transcribed_answer });
         history.push({ role: "assistant", content: result.reply });
 
@@ -732,24 +870,8 @@ async function onRecordingStop() {
 
 recordBtn.addEventListener("click", async () => {
     if (concluded) return;
-
-    if (!isRecording) {
-        if (!mediaRecorder) {
-            const ok = await setupRecorder();
-            if (!ok) return;
-        }
-        audioChunks = [];
-        mediaRecorder.start(1000);
-        isRecording = true;
-        recordBtn.classList.add("recording");
-        recordBtn.innerHTML = '<i class="fas fa-stop"></i>';
-        recordStatus.textContent = "Recording... tap to stop";
-    } else {
-        mediaRecorder.stop();
-        isRecording = false;
-        recordBtn.classList.remove("recording");
-        recordBtn.innerHTML = '<i class="fas fa-microphone"></i>';
-    }
+    if (!isRecording) await startRecording();
+    else stopRecording();
 });
 
 const CAMERA_REQUIRED = {{ 'true' if job.camera_required else 'false' }};
@@ -805,6 +927,318 @@ window.addEventListener("beforeunload", () => {
         navigator.sendBeacon(saveSessionUrl, blob);
     }
     if (cameraStream) cameraStream.getTracks().forEach(t => t.stop());
+});
+
+
+// ── Live conversation (OpenAI Realtime, brokered by our server) ────────────
+// The call is created by OUR server and the server records the transcript
+// itself from the call's events - nothing the browser sends is graded. The
+// browser only carries audio and shows state.
+const LIVE_START_URL  = "{{ url_for('candidate.interview_live_start', job_id=job.id, application_id=application.id) }}";
+const LIVE_FINISH_URL = "{{ url_for('candidate.interview_live_finish', job_id=job.id, application_id=application.id) }}";
+const LIVE_AVATAR_TOKEN_URL = "{{ url_for('candidate.interview_live_avatar_token', job_id=job.id, application_id=application.id) }}";
+const SIMLI_BUNDLE_SRC = "{{ url_for('static', filename='vendor/simli-client.bundle.js') }}";
+let livePC = null, liveDC = null, liveStream = null, liveRemote = null;
+let liveCtx = null, liveMaxTimer = null, liveEndTimer = null;
+let liveSimli = null, liveSimliVideo = null, liveSimliAudio = null, liveRemoteStream = null;
+let liveAvatarReady = Promise.resolve(false);
+let liveEnding = false, liveFinished = false, liveSpeaking = false, liveActive = false;
+
+function setLiveStatus(t) { document.getElementById("liveStatus").textContent = t; }
+
+function loadScriptOnce(src) {
+    return new Promise((resolve, reject) => {
+        if (window.SimliBundle) return resolve();
+        const el = document.createElement("script");
+        el.src = src; el.onload = resolve; el.onerror = () => reject(new Error("could not load avatar library"));
+        document.head.appendChild(el);
+    });
+}
+
+// Photo-real video interviewer (Simli). Entirely optional: on ANY failure we
+// keep the drawn avatar and the normal voice, so an interview never breaks.
+function setAvatarNote(text) {
+    let el = document.getElementById("avatarNote");
+    if (!el) {
+        el = document.createElement("p");
+        el.id = "avatarNote"; el.className = "text-muted mb-2"; el.style.fontSize = "0.72rem";
+        const label = document.getElementById("liveStatus");
+        label.parentNode.insertBefore(el, label);
+    }
+    el.textContent = text || "";
+}
+
+async function startLiveAvatar() {
+    setAvatarNote("Video interviewer: connecting…");
+    try {
+        const r = await fetch(LIVE_AVATAR_TOKEN_URL, { method: "POST" });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j.enabled) {
+            setAvatarNote("Video interviewer unavailable (" + (j.reason || "not enabled for this interview") + ") - using the drawn interviewer.");
+            return false;
+        }
+        await loadScriptOnce(SIMLI_BUNDLE_SRC);
+        const { SimliClient, LogLevel } = window.SimliBundle;
+
+        const video = document.createElement("video");
+        video.autoplay = true; video.playsInline = true; video.muted = true;   // the voice plays from the audio element
+        video.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:none;";
+        const audio = document.createElement("audio");
+        audio.autoplay = true;
+        avatar.appendChild(video); avatar.appendChild(audio);
+        liveSimliVideo = video; liveSimliAudio = audio;
+
+        const client = new SimliClient(j.session_token, video, audio, null, LogLevel.ERROR);
+        let failed = null;
+        client.on("startup_error", (m) => { failed = m || "startup error"; });
+        client.on("error", (m) => { console.warn("Simli error", m); });
+        await Promise.race([
+            client.start(),
+            new Promise((_, rej) => setTimeout(() => rej(new Error("avatar connection timed out")), 10000)),
+        ]);
+        if (failed) throw new Error(failed);
+
+        // Wait for OpenAI's voice track (set when the call connects), then pipe it to the avatar.
+        const t0 = Date.now();
+        while (!liveRemoteStream && Date.now() - t0 < 6000) await new Promise(r => setTimeout(r, 100));
+        const track = liveRemoteStream && liveRemoteStream.getAudioTracks()[0];
+        if (!track) throw new Error("no interviewer audio to animate");
+        client.listenToMediastreamTrack(track);
+
+        // Show the face as soon as it is actually producing frames.
+        await new Promise((resolve) => {
+            const done = () => resolve();
+            video.addEventListener("playing", done, { once: true });
+            setTimeout(done, 4000);
+        });
+        liveSimli = client;
+        liveRemote.muted = true;                         // the avatar speaks it now, in sync with its lips
+        video.style.display = "block";
+        const drawn = avatar.querySelector("svg"); if (drawn) drawn.style.visibility = "hidden";
+        setAvatarNote("");
+        return true;
+    } catch (e) {
+        console.warn("Video avatar unavailable, using the drawn one:", e && e.message);
+        setAvatarNote("Video interviewer unavailable (" + ((e && e.message) || "connection failed") + ") - using the drawn interviewer.");
+        stopLiveAvatar();
+        return false;
+    }
+}
+
+function stopLiveAvatar() {
+    if (liveSimli) {
+        // Stop feeding audio first: the SDK's audio worklet keeps posting chunks to a
+        // socket we are about to close, which otherwise throws "Invalid State" errors.
+        try { if (liveSimli.audioWorklet && liveSimli.audioWorklet.port) liveSimli.audioWorklet.port.onmessage = null; } catch (_) {}
+        try { if (liveSimli.sourceNode) liveSimli.sourceNode.disconnect(); } catch (_) {}
+        try { liveSimli.stop(); } catch (_) {}
+    }
+    liveSimli = null;
+    for (const el of [liveSimliVideo, liveSimliAudio]) { try { if (el) { el.srcObject = null; el.remove(); } } catch (_) {} }
+    liveSimliVideo = liveSimliAudio = null;
+    const drawn = avatar.querySelector("svg"); if (drawn) drawn.style.visibility = "";
+    if (liveRemote) liveRemote.muted = false;
+}
+
+function teardownLive() {
+    stopLiveAvatar();
+    clearTimeout(liveMaxTimer); clearTimeout(liveEndTimer);
+    try { if (liveDC) liveDC.close(); } catch (_) {}
+    try { if (livePC) livePC.close(); } catch (_) {}
+    if (liveStream) { liveStream.getTracks().forEach(t => t.stop()); liveStream = null; }
+    if (liveRemote) { liveRemote.pause(); liveRemote.srcObject = null; }
+    livePC = null; liveDC = null; liveSpeaking = false;
+    sam.useAnalyser(null); sam.setState("idle");
+    if (liveCtx) { try { liveCtx.close(); } catch (_) {} liveCtx = null; }
+    avatar.classList.remove("speaking");
+}
+
+function onLiveEvent(msg) {
+    let e;
+    try { e = JSON.parse(msg.data); } catch (_) { return; }
+    switch (e.type) {
+        case "input_audio_buffer.speech_started":
+            sam.setState("listening");
+            try { if (liveSimli) liveSimli.ClearBuffer(); } catch (_) {}
+            if (!liveEnding) setLiveStatus("Listening…");
+            break;
+        case "input_audio_buffer.speech_stopped":
+            sam.setState("thinking");
+            if (!liveEnding) setLiveStatus("…");
+            break;
+        case "output_audio_buffer.started":
+            liveSpeaking = true;
+            sam.setState("speaking");
+            avatar.classList.add("speaking");
+            if (!liveEnding) setLiveStatus("Speaking - you can interrupt");
+            break;
+        case "output_audio_buffer.stopped":
+            liveSpeaking = false;
+            avatar.classList.remove("speaking");
+            sam.setState("idle");
+            if (liveEnding) { if (liveSimli) setTimeout(finishLive, 3500); else finishLive(); }
+            else setLiveStatus("Your turn");
+            break;
+        case "response.output_audio_transcript.done": {
+            const text = (e.transcript || "").trim();
+            if (text) {   // caption only - the server keeps the real transcript
+                questionNum++;
+                questionText.textContent = text;
+                updateProgress(questionNum);
+            }
+            break;
+        }
+        case "response.done": {
+            const out = (e.response && e.response.output) || [];
+            if (out.some(o => o.type === "function_call" && o.name === "end_interview")) {
+                liveEnding = true;
+                setLiveStatus("Wrapping up…");
+                // Normally the closing line finishing triggers this; the timer
+                // covers it having already ended, or the event never firing.
+                clearTimeout(liveEndTimer);
+                liveEndTimer = setTimeout(finishLive, liveSpeaking ? 12000 : 1500);
+            }
+            break;
+        }
+        case "error":
+            console.warn("Realtime error", e);
+            break;
+    }
+}
+
+function showLiveError(msg, canRetryStart) {
+    teardownLive();
+    liveActive = false; interviewStarted = false;
+    questionText.textContent = msg;
+    setLiveStatus("");
+    document.getElementById("liveEndBtn").style.display = "none";
+    if (canRetryStart) {
+        document.getElementById("liveControls").insertAdjacentHTML("afterbegin",
+            '<button class="btn btn-primary btn-sm mb-2" onclick="window.location.reload()">Back to start</button>');
+    }
+}
+
+async function beginLiveInterview() {
+    const startBtn = document.getElementById("startLiveBtn");
+    if (startBtn) startBtn.disabled = true;
+    document.getElementById("selfViewWrap").style.display = "none";
+    document.getElementById("tipsScreen").style.display = "none";
+    document.getElementById("mainInterviewCard").style.display = "block";
+    progressLabel.textContent = "Connecting…";
+    questionText.textContent = "Connecting you to your interviewer…";
+    recordSection.style.display = "none";
+    document.getElementById("liveControls").style.display = "block";
+    setLiveStatus("Step 1 of 3: waiting for microphone permission - click Allow in your browser's prompt");
+    questionText.textContent = "Allow your microphone";
+    liveActive = true;
+    const permHint = setTimeout(() => setLiveStatus("Still waiting for the microphone. Look for a prompt near the address bar, or click the lock/tune icon there and set Microphone to Allow, then reload."), 8000);
+
+    try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            throw new Error("This browser can't use a microphone on this page. Use a current version of Chrome, Edge or Safari, on https (or localhost).");
+        }
+        try {
+            liveStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+            clearTimeout(permHint);
+            setLiveStatus("Step 2 of 3: connecting to your interviewer…");
+            questionText.textContent = "Connecting you to your interviewer…";
+        } catch (e) {
+            clearTimeout(permHint);
+            throw new Error(describeMediaError(e, "Microphone"));
+        }
+        livePC = new RTCPeerConnection();
+        liveRemote = new Audio();
+        liveRemote.autoplay = true;
+        livePC.ontrack = (ev) => {
+            liveRemote.srcObject = ev.streams[0];
+            liveRemoteStream = ev.streams[0];
+            try {   // read the interviewer's voice so its lips follow what is actually said
+                const AC = window.AudioContext || window.webkitAudioContext;
+                liveCtx = new AC();
+                const an = liveCtx.createAnalyser(); an.fftSize = 512;
+                liveCtx.createMediaStreamSource(ev.streams[0]).connect(an);
+                sam.useAnalyser(an);
+            } catch (_) { /* no lip-sync, the voice still plays */ }
+        };
+        liveStream.getTracks().forEach(t => livePC.addTrack(t, liveStream));
+
+        liveDC = livePC.createDataChannel("oai-events");
+        liveDC.addEventListener("message", onLiveEvent);
+        liveDC.addEventListener("open", async () => {
+            interviewStarted = true;
+            progressLabel.style.display = "none";
+            setLiveStatus("Connecting video…");
+            await liveAvatarReady;          // never throws; false = keep the drawn avatar
+            setLiveStatus("Connected");
+            // The interviewer speaks first, and says up front that it is an AI.
+            liveDC.send(JSON.stringify({
+                type: "response.create",
+                response: { instructions: "Speak in English. Your greeting MUST begin with these exact words: \"Hi, I'm Sam, an AI interviewer.\" Then, in one more short sentence, say this is a real screening interview for the " + {{ job.title|tojson }} + " role (not practice), and ask your first question." },
+            }));
+        });
+        livePC.onconnectionstatechange = () => {
+            const st = livePC && livePC.connectionState;
+            if (["failed", "disconnected"].includes(st) && !liveFinished && !liveEnding) {
+                showLiveError("The connection dropped. Your answers so far are saved - reload this page to continue the interview in recorded mode.", true);
+            }
+        };
+
+        const offer = await livePC.createOffer();
+        await livePC.setLocalDescription(offer);
+        const res = await fetch(LIVE_START_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ sdp: offer.sdp }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Could not start the live interview.");
+        liveAvatarReady = startLiveAvatar();   // in parallel with the call setting up
+        await livePC.setRemoteDescription({ type: "answer", sdp: data.sdp });
+
+        // Hard cap so a forgotten tab can't keep a paid audio session open.
+        liveMaxTimer = setTimeout(() => { liveEnding = true; finishLive(); }, (data.max_seconds || 1200) * 1000);
+    } catch (e) {
+        showLiveError(e.message || "Could not start the live interview.", true);
+    }
+}
+
+function endLiveInterview() {
+    if (!confirm("End the interview now? It will be submitted with the answers you've given so far.")) return;
+    liveEnding = true;
+    finishLive();
+}
+
+async function finishLive() {
+    if (liveFinished) return;
+    liveFinished = true;
+    teardownLive();
+    document.getElementById("liveEndBtn").style.display = "none";
+    setLiveStatus("Wrapping up your interview…");
+    try {
+        const res = await fetch(LIVE_FINISH_URL, { method: "POST" });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            liveFinished = false;   // allow a retry
+            const btn = document.getElementById("liveEndBtn");
+            btn.style.display = ""; btn.textContent = "Try again"; btn.onclick = finishLive;
+            setLiveStatus(data.error || "Couldn't finish just now.");
+            return;
+        }
+        concluded = true;
+        showVerdict(data.reply || "");
+    } catch (e) {
+        liveFinished = false;
+        const btn = document.getElementById("liveEndBtn");
+        btn.style.display = ""; btn.textContent = "Try again"; btn.onclick = finishLive;
+        setLiveStatus("Connection problem - tap Try again.");
+    }
+}
+
+window.addEventListener("beforeunload", () => { if (liveActive && !liveFinished) teardownLive(); });
+
+document.getElementById('dataConsentBox')?.addEventListener('change', function () {
+    fetch("{{ url_for('candidate.set_data_consent') }}", { method: 'POST', body: new URLSearchParams({ consent: this.checked ? '1' : '0' }) })
+        .then(r => { if (!r.ok) throw new Error(); }).catch(() => { this.checked = !this.checked; alert("Couldn't save that setting. Please try again."); });
 });
 
 </script>

@@ -4,6 +4,8 @@ import logging
 import os
 import re
 import httpx
+import timefmt
+import candidate_data
 from concurrent.futures import ThreadPoolExecutor
 import uuid
 
@@ -15,8 +17,8 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer
 from reportlab.lib.pagesizes import LETTER
 from reportlab.lib.styles import getSampleStyleSheet
 
-from . import db, limiter, outcomes, locations
-from .models import Job, Application, CandidateProfile, Company, CompanyMember, Notification, SavedJob, Message, MeetingRoom, MeetingProposal, User, Feedback, JOB_CATEGORIES, JOB_LOCATIONS, COUNTRIES
+from . import db, limiter, outcomes, locations, live_interview
+from .models import PracticeSession, DataUseConsent, Job, Application, CandidateProfile, Company, CompanyMember, Notification, SavedJob, Message, MeetingRoom, MeetingProposal, User, Feedback, JOB_CATEGORIES, JOB_LOCATIONS, COUNTRIES
 from .matching import keyword_set, overlap_score, NOTIFY_SCORE_THRESHOLD, NOTIFY_MAX_RECIPIENTS
 from email_utils import send_branded_email, external_url
 from video_storage import (
@@ -35,6 +37,7 @@ from ai_services import (
     AudioTooLargeError,
     synthesize_speech,
     synthesize_speech_data_url,
+    INTERVIEWER_TTS_INSTRUCTIONS,
     generate_resume_from_profile,
     suggest_jobs_for_profile,
     find_similar_jobs,
@@ -53,6 +56,9 @@ SUGGESTION_JOB_POOL = 40
 AUDIO_BASE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "audio", "interviews")
 
 
+LIVE_VERDICT_CUE = "(The interview has ended. Give your final verdict now.)"
+MIN_ANSWER_WORDS = 3         # fewer words than this is treated as "no answer captured" and re-asked
+MAX_REASKS = 3                # then show an error rather than loop forever
 MAX_INTERVIEW_ANSWERS = 25   # hard stop on a runaway interview; the AI normally ends it far sooner
 
 
@@ -91,6 +97,36 @@ def _is_own_answer_path(application_id, path):
     """Recordings are stored at "<application_id>/<turn>.<ext>" - anything
     else is some other application's file (or a traversal attempt)."""
     return bool(re.fullmatch(rf"{int(application_id)}/\d+\.[a-z0-9]{{2,5}}", path or ""))
+
+
+def _conclude_application(application, job, transcript, verdict):
+    """Everything that happens when an interview ends, whichever way it was
+    taken (recorded or live): store the transcript and verdict, advance the
+    application, run the AI-answer check, log the event, notify the candidate.
+    Caller commits."""
+    application.interview_transcript = transcript
+    application.interview_saved_session = None  # clear saved session on completion
+    application.interview_verdict = verdict
+    if application.status == 'applied':
+        application.status = 'interviewing'   # never reopen a hired/rejected application
+    try:
+        ai_result = analyze_ai_likelihood(application.interview_transcript, job.title)
+        application.ai_likelihood = json.dumps(ai_result)
+    except Exception:
+        pass
+    outcomes.log_event(application, job, 'interview_completed', to_status='interviewing')
+
+    if current_user.notifications_enabled:
+        positive = "Yes" in verdict
+        db.session.add(Notification(
+            user_id=current_user.id,
+            message=(
+                f"Your AI interview for {job.title} is complete - verdict: {verdict}."
+                if positive else
+                f"Your AI interview for {job.title} is complete. The employer will review your result."
+            ),
+            link=url_for('candidate.dashboard', _external=False),
+        ))
 
 
 def _audio_dir_for_application(application_id):
@@ -445,7 +481,7 @@ def extract_resume_text():
 
     resume_text = extract_text_from_file(resume_file.filename, resume_file.read())
     if not resume_text.strip():
-        return jsonify({"error": "Couldn't read that file. Try a different PDF, DOCX, or TXT."}), 400
+        return jsonify({"error": "Couldn't read that file. Try a different PDF, DOCX or TXT, or a clear photo of the resume."}), 400
 
     return jsonify({"resume_text": resume_text})
 
@@ -567,7 +603,9 @@ def interview(job_id, application_id):
         saved_session = history or None
     return render_template("ai_interview.html", job=job, application=application,
                            already_done=already_done, saved_session=saved_session,
-                           estimated_total=estimated_question_count(job))
+                           estimated_total=estimated_question_count(job),
+                           live_available=(not already_done and not saved_session and _live_available(job, application)),
+                           data_consent=_has_data_consent(current_user.id))
 
 
 @candidate.route('/jobs/<int:job_id>/apply/<int:application_id>/save-session', methods=['POST'])
@@ -708,16 +746,43 @@ def interview_chat(job_id, application_id):
         if audio_path != tmp_path and os.path.exists(audio_path):
             os.remove(audio_path)
 
-        if not (user_message or "").strip():
-            return jsonify({"error": "We couldn't hear anything in that answer. Check your microphone and try recording it again."}), 400
+        if not wrap_up and len((user_message or "").split()) < MIN_ANSWER_WORDS:
+            # Nothing usable was captured (silence, a cut-off recording, a one-word blip).
+            # Ask the same question again instead of failing or grading on nothing.
+            # Nothing is stored, so the conversation is exactly where it was.
+            retry_count = request.form.get("retry_count", type=int) or 0
+            last_q = next((m["content"] for m in reversed(history) if m["role"] == "assistant"), None)
+            if retry_count >= MAX_REASKS or not last_q:
+                return jsonify({"error": "We still couldn't hear an answer. Check your microphone (and that the right one is selected), then try recording again."}), 400
+            reply = ("Sorry, I didn't catch an answer there - it may have cut off. "
+                     "Let's try that once more. " + last_q)
+            retry_name = f"retry_{len(audio_log)}_{retry_count + 1}.mp3"
+            try:
+                synthesize_speech(reply, os.path.join(audio_dir, retry_name),
+                                  instructions=INTERVIEWER_TTS_INSTRUCTIONS)
+                retry_audio = url_for('candidate.application_audio', application_id=application_id, filename=retry_name)
+            except Exception:
+                retry_audio = None
+            return jsonify({"reply": reply, "reply_audio_url": retry_audio, "transcribed_answer": "",
+                            "concluded": False, "retry": True})
 
         audio_log.append({
             "role": "user", "text": user_message,
             "video_path": video_path_uploaded, "has_video": has_video,
         })
 
-    # Past the answer cap the interview ends regardless of what the AI wants.
-    force_conclude = wrap_up or (answers_so_far + (1 if user_message else 0)) >= MAX_INTERVIEW_ANSWERS
+    # The server counts conduct offences itself (profanity strikes across the
+    # whole interview, plus a moderation check on this answer), so the
+    # candidate can't talk the interviewer out of enforcing the limits.
+    conduct = live_interview.ConductTracker(current_app.config.get('OPENAI_API_KEY'))
+    conduct.strikes = sum(1 for m in history if m["role"] == "user" and live_interview.is_profane(m["content"]))
+    conduct.add(user_message)
+    conduct_ended = conduct.should_end
+
+    # Past the answer cap, or after serious/repeated misconduct, the interview
+    # ends regardless of what the AI wants.
+    force_conclude = (wrap_up or conduct_ended
+                      or (answers_so_far + (1 if user_message else 0)) >= MAX_INTERVIEW_ANSWERS)
 
     try:
         interview_questions = json.loads(job.interview_questions) if job.interview_questions else None
@@ -755,7 +820,8 @@ def interview_chat(job_id, application_id):
 
     question_filename = f"q_{len(audio_log) + 1}.mp3"
     try:
-        synthesize_speech(reply, os.path.join(audio_dir, question_filename))
+        synthesize_speech(reply, os.path.join(audio_dir, question_filename),
+                          instructions=INTERVIEWER_TTS_INSTRUCTIONS)
         reply_audio_url = url_for('candidate.application_audio', application_id=application_id, filename=question_filename)
     except Exception:
         reply_audio_url = None
@@ -770,32 +836,10 @@ def interview_chat(job_id, application_id):
             # and used to be missing from every stored transcript.
             transcript_lines.append(f"user: {user_message}")
         transcript_lines.append(f"assistant: {reply}")
-        application.interview_transcript = "\n".join(transcript_lines)
-        application.interview_saved_session = None  # clear saved session on completion
-        verdict = verdict_match.group(1).title() if verdict_match else "Pending"
-        application.interview_verdict = verdict
-        if application.status == 'applied':
-            application.status = 'interviewing'   # never reopen a hired/rejected application
-        try:
-            ai_result = analyze_ai_likelihood(application.interview_transcript, job.title)
-            application.ai_likelihood = json.dumps(ai_result)
-        except Exception:
-            pass
-        outcomes.log_event(application, job, 'interview_completed', to_status='interviewing')
-
-        if current_user.notifications_enabled:
-            job = Job.query.get(job_id)
-            positive = "Yes" in verdict
-            notif = Notification(
-                user_id=current_user.id,
-                message=(
-                    f"Your AI interview for {job.title} is complete - verdict: {verdict}."
-                    if positive else
-                    f"Your AI interview for {job.title} is complete. The employer will review your result."
-                ),
-                link=url_for('candidate.dashboard', _external=False),
-            )
-            db.session.add(notif)
+        if conduct_ended:
+            transcript_lines.append(f"[System note: {live_interview.CONDUCT_END_NOTE}]")
+        _conclude_application(application, job, "\n".join(transcript_lines),
+                              verdict_match.group(1).title() if verdict_match else "Pending")
 
     db.session.commit()
 
@@ -969,6 +1013,7 @@ def accept_slot(proposal_id):
         room_url=room_data['url'],
         scheduled_date=slot['date'],
         scheduled_time=slot['time'],
+        scheduled_tz=slot.get('tz'),
         notes=proposal.notes,
     )
     db.session.add(room)
@@ -978,14 +1023,14 @@ def accept_slot(proposal_id):
 
     join_url = external_url('views.join_meeting', room_name=room_data['name'])
     application.scheduled_meeting = json.dumps({
-        'type': 'virtual', 'date': slot['date'], 'time': slot['time'],
+        'type': 'virtual', 'date': slot['date'], 'time': slot['time'], 'tz': slot.get('tz'),
         'location_or_url': join_url, 'notes': proposal.notes or '', 'in_app': True,
     })
 
     employer = proposal.employer
     notif = Notification(
         user_id=employer.id,
-        message=f"{current_user.first_name or current_user.email} confirmed {slot['date']} at {slot['time']} for {application.job.title}.",
+        message=f"{current_user.first_name or current_user.email} confirmed {timefmt.format_slot(slot['date'], slot['time'], slot.get('tz'))} for {application.job.title}.",
         link=url_for('employer.employer_meetings'),
     )
     db.session.add(notif)
@@ -998,13 +1043,13 @@ def accept_slot(proposal_id):
             heading="Interview time confirmed",
             body_html=(
                 f"<strong>{current_user.first_name or current_user.email}</strong> has confirmed "
-                f"<strong>{slot['date']}</strong> at <strong>{slot['time']}</strong> "
+                f"<strong>{timefmt.format_slot(slot['date'], slot['time'], slot.get('tz'))}</strong> "
                 f"for <strong>{application.job.title}</strong>.<br><br>"
                 "The interview room is ready."
             ),
             plain_text=(
                 f"{current_user.first_name or current_user.email} confirmed the interview:\n"
-                f"Job: {application.job.title}\nDate: {slot['date']}\nTime: {slot['time']}\n\nJoin: {join_url}\n"
+                f"Job: {application.job.title}\nWhen: {timefmt.format_slot(slot['date'], slot['time'], slot.get('tz'))}\n\nJoin: {join_url}\n"
             ),
             cta_label="Join Interview Room",
             cta_url=join_url,
@@ -1012,7 +1057,7 @@ def accept_slot(proposal_id):
     except Exception:
         pass
 
-    flash(f"Interview confirmed for {slot['date']} at {slot['time']}. The room is ready!", "success")
+    flash(f"Interview confirmed for {timefmt.format_slot(slot['date'], slot['time'], slot.get('tz'))}. The room is ready!", "success")
     return redirect(url_for('candidate.interviews'))
 
 
@@ -1363,6 +1408,30 @@ def interview_coaching(application_id):
     return render_template('interview_coaching.html', application=application, job=job, coaching=coaching)
 
 
+def _has_data_consent(user_id):
+    row = DataUseConsent.query.filter_by(user_id=user_id).first()
+    return bool(row and row.version == candidate_data.CONSENT_VERSION)
+
+
+def _save_practice_session(job, turns, coaching, mode):
+    """Keep a finished practice interview in the candidate's own history. Best-effort:
+    saving must never break the practice run itself."""
+    try:
+        clean = [{"role": t.get("role"), "content": str(t.get("content"))[:4000]}
+                 for t in (turns or []) if t.get("role") in ("user", "assistant") and t.get("content")][:80]
+        if not any(t["role"] == "user" for t in clean):
+            return None
+        row = PracticeSession(user_id=current_user.id, job_id=job.id, job_title=job.title, mode=mode,
+                              transcript=json.dumps(clean), coaching=json.dumps(coaching) if coaching else None)
+        db.session.add(row)
+        db.session.commit()
+        return row.id
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not save practice session for user %s", getattr(current_user, "id", None))
+        return None
+
+
 @candidate.route('/jobs/<int:job_id>/practice')
 @login_required
 def practice_interview(job_id):
@@ -1375,7 +1444,8 @@ def practice_interview(job_id):
         return redirect(url_for('candidate.browse_jobs'))
     return render_template('practice_interview.html', job=job,
                            estimated_total=ESTIMATED_QUESTIONS.get(job.interview_length, ESTIMATED_QUESTIONS["standard"]),
-                           live_enabled=bool(current_app.config.get('LIVE_INTERVIEW_ENABLED')))
+                           live_enabled=bool(current_app.config.get('LIVE_INTERVIEW_ENABLED')),
+                           data_consent=_has_data_consent(current_user.id))
 
 
 @candidate.route('/jobs/<int:job_id>/practice-chat', methods=['POST'])
@@ -1431,7 +1501,7 @@ def practice_interview_chat(job_id):
             reply_future = pool.submit(
                 run_interview_turn, job.title, job.description_text, user_message, history,
                 force_conclude=True, interview_length=job.interview_length,
-                interview_focus=job.interview_focus, interview_questions=None, practice_mode=True,
+                interview_focus=None, interview_questions=None, practice_mode=True,
             )
             coaching_future = pool.submit(
                 generate_interview_coaching, transcript=full_transcript, job_title=job.title,
@@ -1448,11 +1518,11 @@ def practice_interview_chat(job_id):
         should_conclude = True
     else:
         try:
-            # Never pass the real employer questions - practice uses generated
-            # ones so the actual interview remains a surprise for the candidate.
+            # Never pass the employer's questions OR their private guidance: practice
+            # uses general questions so the real interview stays a surprise.
             reply = run_interview_turn(
                 job.title, job.description_text, user_message, history, force_conclude=False,
-                interview_length=job.interview_length, interview_focus=job.interview_focus,
+                interview_length=job.interview_length, interview_focus=None,
                 interview_questions=None, practice_mode=True,
             )
         except Exception:
@@ -1479,6 +1549,9 @@ def practice_interview_chat(job_id):
     # then a verdict write-up, and the coaching report takes over from there.
     reply_audio_url = None if should_conclude else synthesize_speech_data_url(reply)
 
+    if should_conclude:
+        _save_practice_session(job, [*history, {"role": "user", "content": user_message}, {"role": "assistant", "content": reply}],
+                               coaching, "recorded")
     return jsonify({
         "reply": reply,
         "reply_audio_url": reply_audio_url,
@@ -1490,16 +1563,6 @@ def practice_interview_chat(job_id):
 
 
 REALTIME_CLIENT_SECRETS_URL = "https://api.openai.com/v1/realtime/client_secrets"
-
-END_INTERVIEW_TOOL = {
-    "type": "function",
-    "name": "end_interview",
-    "description": (
-        "Call this once, right after you have said your short closing line, when you have enough "
-        "signal to evaluate the candidate. Do not call it before then."
-    ),
-    "parameters": {"type": "object", "properties": {}, "required": []},
-}
 
 
 @candidate.route('/jobs/<int:job_id>/practice-live/session', methods=['POST'])
@@ -1522,36 +1585,18 @@ def practice_live_session(job_id):
     if not api_key:
         return jsonify({"error": "Live interviews aren't configured yet."}), 503
 
-    # Same prompt the recorded interview uses. Practice never receives the
-    # employer's written questions or their private per-question comments.
+    # Same prompt builder as the real interview, but practice never receives the
+    # employer's written questions, private per-question notes or interview guidance.
     instructions = build_interview_system_prompt(
         job.title, job.description_text,
-        interview_length=job.interview_length, interview_focus=job.interview_focus,
+        interview_length=job.interview_length, interview_focus=None,
         interview_questions=None, practice_mode=True, live=True,
     )
-    model = current_app.config.get('OPENAI_REALTIME_MODEL')
     body = {
         "expires_after": {"anchor": "created_at", "seconds": 600},
-        "session": {
-            "type": "realtime",
-            "model": model,
-            "instructions": instructions,
-            "audio": {
-                "output": {"voice": current_app.config.get('OPENAI_REALTIME_VOICE')},
-                "input": {
-                    "transcription": {"model": "gpt-4o-transcribe", "language": "en"},
-                    # Semantic VAD at low eagerness waits for the candidate to
-                    # actually finish a thought instead of cutting in on a
-                    # pause - long, considered answers are the norm here.
-                    "turn_detection": {
-                        "type": "semantic_vad", "eagerness": "low",
-                        "create_response": True, "interrupt_response": True,
-                    },
-                },
-            },
-            "tools": [END_INTERVIEW_TOOL],
-            "tool_choice": "auto",
-        },
+        "session": live_interview.live_session_config(
+            instructions, current_app.config.get('OPENAI_REALTIME_MODEL'),
+            current_app.config.get('OPENAI_REALTIME_VOICE')),
     }
     try:
         resp = httpx.post(
@@ -1603,8 +1648,212 @@ def practice_live_finish(job_id):
     except Exception:
         logger.exception("Live practice coaching failed")
         coaching = None
+    _save_practice_session(job, turns, coaching, "live")
     return jsonify({"coaching": coaching,
                     "message": None if coaching else "Your feedback report is temporarily unavailable."})
+
+
+def _persist_live_log(app, application_id, turns):
+    """Called from the live listener thread each time a turn finishes
+    transcribing: the server's own copy of the conversation, written as it
+    happens so nothing depends on the browser or on the call ending cleanly."""
+    with app.app_context():
+        application = Application.query.filter_by(id=application_id).with_for_update().first()
+        if not application or application.interview_transcript:
+            return
+        application.interview_audio_log = json.dumps([
+            {"role": t["role"], "text": t["text"], "audio_filename": None, "live": True} for t in turns
+        ])
+        db.session.commit()
+
+
+def _live_available(job, application):
+    """Live voice is for a fresh interview only. A started recorded interview
+    (or one needing video, which live doesn't record) keeps the recorded flow."""
+    if not current_app.config.get('LIVE_INTERVIEW_ENABLED') or job.camera_required:
+        return False
+    if application.interview_transcript or application.interview_audio_log:
+        return False
+    return not (application.withdrawn or application.status in ('hired', 'rejected'))
+
+
+@candidate.route('/jobs/<int:job_id>/apply/<int:application_id>/interview-live/start', methods=['POST'])
+@login_required
+@limiter.limit("6 per hour")
+def interview_live_start(job_id, application_id):
+    application, job = _interview_application(job_id, application_id)
+    if not _live_available(job, application):
+        return jsonify({"error": "A live interview isn't available for this application."}), 409
+    api_key = current_app.config.get('OPENAI_API_KEY')
+    offer = (request.get_json(silent=True) or {}).get('sdp')
+    if not api_key or not isinstance(offer, str) or not offer.strip():
+        return jsonify({"error": "Live interviews aren't configured yet."}), 503
+    # One live call per application (a double-click or a second tab would
+    # otherwise open a second paid call), and a server-wide ceiling.
+    if live_interview.is_active(application_id):
+        return jsonify({"error": "Your live interview is already running in another tab."}), 409
+    if live_interview.active_count() >= current_app.config.get('LIVE_INTERVIEW_MAX_CONCURRENT', 25):
+        return jsonify({"error": "Live interviews are very busy right now. Please try again in a few minutes, "
+                                 "or take the recorded interview instead."}), 503
+
+    try:
+        interview_questions = json.loads(job.interview_questions) if job.interview_questions else None
+    except (ValueError, TypeError):
+        interview_questions = None
+    # The employer's written questions and private per-question notes go into
+    # instructions the server sets itself - the browser never sees them.
+    instructions = build_interview_system_prompt(
+        job.title, job.description_text,
+        interview_length=job.interview_length, interview_focus=job.interview_focus,
+        interview_questions=interview_questions, practice_mode=False, live=True,
+    )
+    session = live_interview.live_session_config(
+        instructions, current_app.config.get('OPENAI_REALTIME_MODEL'),
+        current_app.config.get('OPENAI_REALTIME_VOICE'))
+    max_seconds = current_app.config.get('LIVE_INTERVIEW_MAX_SECONDS')
+    try:
+        answer_sdp, call_id = live_interview.create_call(offer, session, api_key)
+    except Exception:
+        logger.exception("Could not create a live interview call for application %s", application_id)
+        return jsonify({"error": "Couldn't start the live interviewer right now. Please try again."}), 502
+
+    app_obj = current_app._get_current_object()
+    live_interview.register(live_interview.SidebandSession(
+        application_id, call_id, api_key, max_seconds,
+        persist=lambda turns: _persist_live_log(app_obj, application_id, turns),
+    )).start()
+    return jsonify({"sdp": answer_sdp, "max_seconds": max_seconds})
+
+
+@candidate.route('/jobs/<int:job_id>/apply/<int:application_id>/interview-live/avatar-token', methods=['POST'])
+@login_required
+@limiter.limit("12 per hour")
+def interview_live_avatar_token(job_id, application_id):
+    """A Simli video-avatar token for a live interview that is RUNNING. Refused
+    otherwise, so the route can't be used to burn avatar minutes on its own.
+    Any failure just means the page keeps the drawn avatar - never an error."""
+    _interview_application(job_id, application_id)
+    key = current_app.config.get('SIMLI_API_KEY')
+    if not key or not current_app.config.get('SIMLI_ENABLED'):
+        return jsonify({"enabled": False, "reason": "video interviewer is not configured on this server"})
+    if not live_interview.is_active(application_id):
+        return jsonify({"enabled": False, "reason": "no live interview running"}), 409
+    try:
+        token = live_interview.mint_avatar_token(
+            key, current_app.config.get('SIMLI_FACE_ID'),
+            current_app.config.get('LIVE_INTERVIEW_MAX_SECONDS'))
+    except Exception:
+        logger.exception("Could not mint a Simli token for application %s", application_id)
+        return jsonify({"enabled": False, "reason": "the video service refused the request - it may be busy or out of minutes"})
+    return jsonify({"enabled": True, "session_token": token})
+
+
+@candidate.route('/jobs/<int:job_id>/apply/<int:application_id>/interview-live/finish', methods=['POST'])
+@login_required
+@limiter.limit("20 per hour")
+def interview_live_finish(job_id, application_id):
+    """Grade a finished live interview from the SERVER's transcript only -
+    nothing in this request's body is used."""
+    session = live_interview.pop(application_id)
+    if session:
+        session.close()   # hangs up and lets the last transcript events land
+
+    application, job = _interview_application(job_id, application_id, lock=True)
+    if application.interview_transcript:   # already graded - never re-roll a verdict
+        return jsonify({"concluded": True, "reply": f"Verdict: {application.interview_verdict or 'Pending'}"})
+
+    try:
+        log = json.loads(application.interview_audio_log) if application.interview_audio_log else []
+    except (ValueError, TypeError):
+        log = []
+    history = _server_history(log)
+    if not any(m["role"] == "user" for m in history):
+        return jsonify({"error": "You ended before answering anything - nothing to grade yet."}), 400
+
+    try:
+        interview_questions = json.loads(job.interview_questions) if job.interview_questions else None
+    except (ValueError, TypeError):
+        interview_questions = None
+    reply, verdict_match = "", None
+    for _ in range(2):   # one retry if the verdict line is malformed
+        try:
+            # history ends on the interviewer's line; without a final user turn
+            # the model "continues" the conversation as the candidate instead
+            # of grading it. This line is never stored in the transcript.
+            reply = run_interview_turn(
+                job.title, job.description_text, LIVE_VERDICT_CUE, history, force_conclude=True,
+                interview_length=job.interview_length, interview_focus=job.interview_focus,
+                interview_questions=interview_questions,
+            )
+        except Exception:
+            logger.exception("Live interview verdict failed for application %s", application_id)
+            return jsonify({"error": "Couldn't finish your interview just now. Please try again."}), 500
+        verdict_match = re.search(r"Verdict:\s*(Strong Yes|Yes|No|Strong No)", reply, re.IGNORECASE)
+        if verdict_match:
+            break
+    if not verdict_match:
+        logger.error("Application %s concluded live with no parseable verdict - grading falls back to resume-only", application_id)
+
+    transcript = "\n".join(f"{m['role']}: {m['content']}" for m in history) + f"\nassistant: {reply}"
+    for e in log:
+        if e.get("role") == "system_note" and e.get("text"):
+            transcript += f"\n[System note: {e['text']}]"
+    _conclude_application(application, job, transcript,
+                          verdict_match.group(1).title() if verdict_match else "Pending")
+    db.session.commit()
+    return jsonify({"concluded": True, "reply": reply})
+
+
+@candidate.route('/candidate/data-consent', methods=['POST'])
+@login_required
+def set_data_consent():
+    """Opt in or out of wider use of this candidate's data. Off by default; withdrawing
+    deletes the consent record, which takes them out of any future dataset build."""
+    if current_user.role != 'candidate':
+        abort(403)
+    want = (request.form.get('consent') or (request.get_json(silent=True) or {}).get('consent') or '').lower() in ('1', 'true', 'on', 'yes')
+    row = DataUseConsent.query.filter_by(user_id=current_user.id).first()
+    if want:
+        if row:
+            row.version = candidate_data.CONSENT_VERSION
+        else:
+            db.session.add(DataUseConsent(user_id=current_user.id, version=candidate_data.CONSENT_VERSION))
+    elif row:
+        db.session.delete(row)
+    db.session.commit()
+    return jsonify({"ok": True, "consented": want})
+
+
+@candidate.route('/candidate/practice-history')
+@login_required
+def practice_history():
+    if current_user.role != 'candidate':
+        abort(403)
+    sessions = (PracticeSession.query.filter_by(user_id=current_user.id)
+                .order_by(PracticeSession.created_at.desc()).limit(100).all())
+    items = []
+    for ps in sessions:
+        try:
+            transcript = json.loads(ps.transcript)
+        except (ValueError, TypeError):
+            transcript = []
+        try:
+            coaching = json.loads(ps.coaching) if ps.coaching else None
+        except (ValueError, TypeError):
+            coaching = None
+        items.append({"id": ps.id, "job_title": ps.job_title, "mode": ps.mode, "created_at": ps.created_at,
+                      "transcript": transcript, "coaching": coaching})
+    return render_template('practice_history.html', sessions=items, data_consent=_has_data_consent(current_user.id))
+
+
+@candidate.route('/candidate/practice-history/<int:session_id>/delete', methods=['POST'])
+@login_required
+def delete_practice_session(session_id):
+    row = PracticeSession.query.filter_by(id=session_id, user_id=current_user.id).first_or_404()
+    db.session.delete(row)
+    db.session.commit()
+    flash("Practice session deleted.", "success")
+    return redirect(url_for('candidate.practice_history'))
 
 
 @candidate.route('/jobs/<int:job_id>/practice-questions', methods=['POST'])
@@ -1621,7 +1870,7 @@ def practice_questions(job_id):
     try:
         questions = generate_interview_question_preview(
             job.title, job.description_text,
-            interview_length=job.interview_length, interview_focus=job.interview_focus,
+            interview_length=job.interview_length, interview_focus=None,   # general questions only
         )
     except Exception:
         return jsonify({"error": "Couldn't generate questions right now. Please try again."}), 500
@@ -1805,7 +2054,8 @@ def candidate_messages_json(application_id):
         "body": m.body,
         "sender_name": m.sender.first_name or m.sender.email,
         "is_mine": m.sender_user_id == current_user.id,
-        "time": m.created_at.strftime("%b %d, %H:%M") if m.created_at else "",
+        "time": timefmt.format_stamp(m.created_at),
+        "iso": timefmt.iso_utc(m.created_at),
     } for m in msgs])
 
 
@@ -1841,7 +2091,8 @@ def candidate_send_message(application_id):
         "body": msg.body,
         "sender_name": current_user.first_name or current_user.email,
         "is_mine": True,
-        "time": msg.created_at.strftime("%b %d, %H:%M") if msg.created_at else "",
+        "time": timefmt.format_stamp(msg.created_at),
+        "iso": timefmt.iso_utc(msg.created_at),
     })
 
 
@@ -1894,6 +2145,8 @@ def delete_account():
             contractor.listed_in_directory = False
 
         # Delete notifications, saved jobs, messages
+        PracticeSession.query.filter_by(user_id=user.id).delete()
+        DataUseConsent.query.filter_by(user_id=user.id).delete()
         Notification.query.filter_by(user_id=user.id).delete()
         SavedJob.query.filter_by(user_id=user.id).delete()
         Message.query.filter_by(sender_user_id=user.id).delete()

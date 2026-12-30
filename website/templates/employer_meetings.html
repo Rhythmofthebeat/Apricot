@@ -95,7 +95,7 @@
             </div>
             <div class="meet-meta">
                 {% if job %}{{ job.title }}{% endif %}
-                {% if room.scheduled_date %} · {{ room.scheduled_date }}{% if room.scheduled_time %} at {{ room.scheduled_time }}{% endif %}{% endif %}
+                {% if room.scheduled_date %} · {{ room.scheduled_date|fmt_slot(room.scheduled_time, room.scheduled_tz) }}{% endif %}
             </div>
         </div>
 

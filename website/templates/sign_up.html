@@ -16,6 +16,24 @@ document.addEventListener("DOMContentLoaded", () => {
     const signatureInput = document.getElementById("signatureName");
 
     const emailInput = document.getElementById("email");
+    // Clear employer-only fields when switching back to candidate.
+    function clearEmployerFields() {
+        if (companyInput) companyInput.value = "";
+        if (signatureInput) signatureInput.value = "";
+        if (feeCheck) feeCheck.checked = false;
+    }
+    candidateRadio.addEventListener("change", clearEmployerFields);
+    const pw1 = document.getElementById("password1");
+    const hint = document.getElementById("pwHint");
+    if (pw1 && hint) pw1.addEventListener("input", () => {
+        const v = pw1.value, ok = v.length >= 8 && /[a-z]/.test(v) && /[A-Z]/.test(v) && /\d/.test(v);
+        hint.style.color = ok ? "#15803d" : "";
+    });
+    if (emailInput) emailInput.addEventListener("blur", () => {
+        const free = ["gmail.com","yahoo.com","hotmail.com","outlook.com","live.com","aol.com","icloud.com","protonmail.com","proton.me","mail.com","gmx.com","yandex.com","zoho.com","msn.com","me.com"];
+        const d = (emailInput.value.split("@")[1] || "").toLowerCase();
+        emailInput.setCustomValidity(employerRadio.checked && free.includes(d) ? "Please use your company email address." : "");
+    });
     const nextParam = {{ next|tojson if next else 'null' }};
     function toggle() {
         const isEmployer = employerRadio.checked;
@@ -149,7 +167,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
             <div class="mb-3">
                 <label for="password1" class="form-label fw-semibold" style="font-size:0.85rem;">Password</label>
-                <input type="password" class="form-control" id="password1" name="password1" placeholder="Create a password (7+ chars)" required autocomplete="new-password">
+                <input type="password" class="form-control" id="password1" name="password1" placeholder="At least 8 characters" required autocomplete="new-password" minlength="8">
+                <div class="form-text" id="pwHint">8+ characters with upper & lowercase letters and a number.</div>
             </div>
 
             <div class="mb-4">
@@ -163,7 +182,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     <i class="fas fa-file-contract"></i>
                     <div>
                         <strong>Employer Platform Agreement</strong><br>
-                        <span style="font-size:0.82rem;">By creating an employer account you agree to the <a href="/terms#employer-contract" target="_blank" class="fw-semibold" style="color:#92400e;">Employer Platform Agreement</a> (Section 12 of our Terms), which covers the <strong>15% placement fee</strong>, non-circumvention, and candidate data handling obligations.</span>
+                        <span style="font-size:0.82rem;">By creating an employer account you agree to the <a href="/terms#employer-contract" target="_blank" class="fw-semibold" style="color:#92400e;">Employer Platform Agreement</a> (Section 12 of our Terms), which covers the <strong>10% placement fee</strong>, non-circumvention, and candidate data handling obligations.</span>
                     </div>
                 </div>
                 <div class="mt-3">

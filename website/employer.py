@@ -13,6 +13,9 @@ from flask import Blueprint, render_template, request, flash, redirect, url_for,
 from flask_login import login_required, current_user
 from functools import wraps
 from PIL import Image
+import timefmt
+import image_utils
+from . import logos
 try:
     import pillow_heif
     pillow_heif.register_heif_opener()
@@ -61,7 +64,7 @@ def compute_composite_score(app, ai_data):
     if manual is not None:
         return round(resume * 0.45 + manual * 0.45 + authenticity * 0.10)
     return resume
-PLATFORM_FEE_PERCENT = 15  # flat rate across every pay type
+PLATFORM_FEE_PERCENT = 10  # flat rate across every pay type
 
 STANDARD_ANNUAL_HOURS = 2080  # 40hrs/week x 52 weeks - used to annualize hourly rates
 
@@ -80,7 +83,7 @@ def _placement_fee_basis(application, job):
     Salaried/monthly roles use first-year compensation directly. Hourly
     roles are annualized to a comparable full-time figure first (then
     billed monthly for as long as the engagement is active - see
-    _create_stripe_subscription_link). Same flat 15% rate throughout.
+    _create_stripe_subscription_link). Same flat 10% rate throughout.
     """
     salary = application.hire_salary_usd or job.salary_usd
     pay_type = application.hire_pay_type or job.pay_type
@@ -104,18 +107,36 @@ def _hire_evidence_dir():
 
 def _save_hire_evidence(application_id, file_storage):
     """Save an optional offer-letter/screenshot upload for a hire. Returns
-    the stored filename, or None if no valid file was given."""
+    the stored filename, or None if no valid file was given. The file's CONTENT
+    must match its extension (a renamed .exe or a bomb is refused) and it must
+    be under the size limit."""
     if not file_storage or not file_storage.filename:
         return None
     ext = file_storage.filename.rsplit('.', 1)[-1].lower() if '.' in file_storage.filename else ''
     if ext not in HIRE_EVIDENCE_ALLOWED_EXTENSIONS:
         return None
+    data = file_storage.read(image_utils.MAX_UPLOAD_BYTES + 1)
+    if not data or len(data) > image_utils.MAX_UPLOAD_BYTES:
+        return None
+    kind = image_utils.sniff_format(data)
+    if ext == "pdf":
+        ok = data.startswith(b"%PDF-")
+    else:
+        ok = kind in ("PNG", "JPEG")
+        if ok:
+            try:   # must really decode as an image of sane size
+                image_utils.normalize_image(data)
+            except image_utils.ImageError:
+                ok = False
+    if not ok:
+        return None
     filename = f"{application_id}_{secrets.token_hex(8)}.{ext}"
-    file_storage.save(os.path.join(_hire_evidence_dir(), filename))
+    with open(os.path.join(_hire_evidence_dir(), filename), "wb") as f:
+        f.write(data)
     return filename
 
 
-LOGO_ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp"}
+LOGO_ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp"}  # HEIC/HEIF are also accepted at upload
 LOGO_MAX_SIZE = (800, 800)
 INTERVIEW_LENGTH_OPTIONS = ["short", "standard", "thorough"]
 
@@ -1090,7 +1111,9 @@ def schedule_meeting(application_id):
         flash("Date, time, and a meeting link or address are required.", "error")
         return redirect(url_for('employer.applicants', job_id=job.id))
 
-    meeting = {"type": meeting_type, "date": date, "time": time, "location_or_url": location_or_url, "notes": notes}
+    tz = timefmt.valid_zone(request.form.get('tz'))
+    when = timefmt.format_slot(date, time, tz)
+    meeting = {"type": meeting_type, "date": date, "time": time, "tz": tz, "location_or_url": location_or_url, "notes": notes}
     application.scheduled_meeting = json.dumps(meeting)
     db.session.commit()
 
@@ -1107,15 +1130,14 @@ def schedule_meeting(application_id):
                 f"<strong>{company.name}</strong> would like to meet with you about your application for "
                 f"<strong>{job.title}</strong>.<br><br>"
                 f"<strong>Type:</strong> {kind_label}<br>"
-                f"<strong>Date:</strong> {date}<br>"
-                f"<strong>Time:</strong> {time}<br>"
+                f"<strong>When:</strong> {when}<br>"
                 f"<strong>{'Link' if meeting_type == 'virtual' else 'Location'}:</strong> {location_or_url}"
                 + (f"<br><br><strong>Notes:</strong> {notes}" if notes else "")
             ),
             plain_text=(
                 f"Hi {candidate.first_name or ''},\n\n"
                 f"{company.name} would like to meet with you about your application for {job.title}.\n\n"
-                f"Type: {kind_label}\nDate: {date}\nTime: {time}\n{where_label}\n"
+                f"Type: {kind_label}\nWhen: {when}\n{where_label}\n"
                 + (f"\nNotes: {notes}\n" if notes else "")
             ),
             cta_label="View My Applications" if meeting_type == 'virtual' else None,
@@ -1750,14 +1772,7 @@ def company_settings():
 
         elif action == 'remove_logo':
             if company.logo_filename:
-                logos_dir = os.path.join(os.path.dirname(__file__), "static", "logos")
-                filepath = os.path.join(logos_dir, company.logo_filename)
-                try:
-                    os.remove(filepath)
-                except FileNotFoundError:
-                    pass
-                company.logo_filename = None
-                company.logo_version = (company.logo_version or 0) + 1
+                logos.remove_logo(company)
                 db.session.commit()
             flash("Logo removed.", "success")
 
@@ -1830,52 +1845,33 @@ def upload_logo():
         flash("No file selected.", "error")
         return redirect(url_for('employer.company_settings'))
 
+    # The file's CONTENT decides what it is (see image_utils), so the name only
+    # needs to look like an image; iPhone HEIC photos are accepted too.
     ext = (file.filename.rsplit('.', 1)[-1] if '.' in file.filename else '').lower()
-    if ext not in LOGO_ALLOWED_EXTENSIONS:
-        flash("Unsupported file type. Use PNG, JPG, GIF, or WebP.", "error")
+    if ext not in LOGO_ALLOWED_EXTENSIONS | {"heic", "heif"}:
+        flash("Unsupported file type. Use PNG, JPG, GIF, WebP or HEIC.", "error")
         return redirect(url_for('employer.company_settings'))
 
-    logos_dir = os.path.join(os.path.dirname(__file__), "static", "logos")
-    os.makedirs(logos_dir, exist_ok=True)
-
-    tmp_path = os.path.join(logos_dir, f"_tmp_{company.id}.bin")
-    final_path = os.path.join(logos_dir, f"company_{company.id}.png")
+    # Read at most one byte past the limit so an enormous upload is refused cheaply.
+    data = file.read(image_utils.MAX_UPLOAD_BYTES + 1)
+    try:
+        png, _, _ = image_utils.normalize_image(data, max_size=LOGO_MAX_SIZE)
+    except image_utils.ImageError as e:
+        flash(str(e), "error")
+        return redirect(url_for('employer.company_settings'))
+    except Exception:
+        logger.exception("Logo processing failed for company %s", company.id)
+        flash("Something went wrong processing that image. Please try another file.", "error")
+        return redirect(url_for('employer.company_settings'))
 
     try:
-        file.save(tmp_path)
-
-        # Guard: empty file
-        if os.path.getsize(tmp_path) == 0:
-            flash("The uploaded file was empty. Please try again.", "error")
-            return redirect(url_for('employer.company_settings'))
-
-        raw = Image.open(tmp_path)
-        raw.load()  # force full decode so errors surface here, not later
-
-        if raw.mode == 'RGBA':
-            bg = Image.new("RGB", raw.size, (255, 255, 255))
-            bg.paste(raw, mask=raw.split()[3])
-            img = bg
-        elif raw.mode == 'P':
-            converted = raw.convert("RGBA")
-            bg = Image.new("RGB", converted.size, (255, 255, 255))
-            bg.paste(converted, mask=converted.split()[3])
-            img = bg
-        else:
-            img = raw.convert("RGB")
-
-        img.thumbnail(LOGO_MAX_SIZE, Image.LANCZOS)
-        img.save(final_path, "PNG", optimize=True)
-        company.logo_filename = f"company_{company.id}.png"
-        company.logo_version = (company.logo_version or 0) + 1
+        logos.save_logo(company, png)
         db.session.commit()
         flash("Logo updated.", "success")
-    except Exception as e:
-        flash(f"Could not process image: {e}", "error")
-    finally:
-        if os.path.exists(tmp_path):
-            os.remove(tmp_path)
-
+    except Exception:
+        db.session.rollback()
+        logger.exception("Could not save logo for company %s", company.id)
+        flash("We couldn't save your logo. Please try again.", "error")
     return redirect(url_for('employer.company_settings'))
 
 
@@ -2076,7 +2072,7 @@ def propose_times(application_id):
         d = request.form.get(f'date_{i}', '').strip()
         t = request.form.get(f'time_{i}', '').strip()
         if d and t:
-            slots.append({'date': d, 'time': t})
+            slots.append({'date': d, 'time': t, 'tz': timefmt.valid_zone(request.form.get('tz'))})
 
     if not slots:
         flash("Add at least one time slot.", "error")
@@ -2106,7 +2102,7 @@ def propose_times(application_id):
 
     try:
         slot_lines = ''.join(
-            f"<li><strong>{s['date']}</strong> at {s['time']}</li>" for s in slots
+            f"<li><strong>{timefmt.format_slot(s['date'], s['time'], s['tz'])}</strong></li>" for s in slots
         )
         send_branded_email(
             to_email=candidate.email,
@@ -2124,7 +2120,7 @@ def propose_times(application_id):
                 f"Hi {candidate.first_name or 'there'},\n\n"
                 f"{company.name} wants to interview you for {job.title}.\n\n"
                 "Available times:\n"
-                + ''.join(f"  • {s['date']} at {s['time']}\n" for s in slots)
+                + ''.join(f"  • {timefmt.format_slot(s['date'], s['time'], s['tz'])}\n" for s in slots)
                 + (f"\nNotes: {notes}\n" if notes else "")
             ),
             cta_label="Pick a Time",
@@ -2163,7 +2159,8 @@ def messages_json(application_id):
         "body": m.body,
         "sender_name": m.sender.first_name or m.sender.email,
         "is_mine": m.sender_user_id == current_user.id,
-        "time": m.created_at.strftime("%b %d, %H:%M") if m.created_at else "",
+        "time": timefmt.format_stamp(m.created_at),
+        "iso": timefmt.iso_utc(m.created_at),
     } for m in msgs])
 
 
@@ -2199,7 +2196,8 @@ def send_message(application_id):
         "body": msg.body,
         "sender_name": current_user.first_name or current_user.email,
         "is_mine": True,
-        "time": msg.created_at.strftime("%b %d, %H:%M") if msg.created_at else "",
+        "time": timefmt.format_stamp(msg.created_at),
+        "iso": timefmt.iso_utc(msg.created_at),
     })
 
 
@@ -2222,6 +2220,8 @@ def create_meeting_room(application_id):
 
     date = request.form.get('date', '').strip()
     time_ = request.form.get('time', '').strip()
+    tz = timefmt.valid_zone(request.form.get('tz'))
+    when = timefmt.format_slot(date, time_, tz)
     notes = request.form.get('notes', '').strip()
 
     if not date or not time_:
@@ -2247,6 +2247,7 @@ def create_meeting_room(application_id):
         room_url=room_data['url'],
         scheduled_date=date,
         scheduled_time=time_,
+        scheduled_tz=tz,
         notes=notes or None,
     )
     db.session.add(room)
@@ -2256,6 +2257,7 @@ def create_meeting_room(application_id):
         "type": "virtual",
         "date": date,
         "time": time_,
+        "tz": tz,
         "location_or_url": join_url,
         "notes": notes,
         "in_app": True,
@@ -2267,7 +2269,7 @@ def create_meeting_room(application_id):
     # In-app notification (shows in the bell)
     notif = Notification(
         user_id=candidate.id,
-        message=f"{company.name} wants to meet you! Interview scheduled for {job.title} on {date} at {time_}.",
+        message=f"{company.name} wants to meet you! Interview scheduled for {job.title} on {when}.",
         link=url_for('candidate.interviews'),
     )
     db.session.add(notif)
@@ -2283,8 +2285,7 @@ def create_meeting_room(application_id):
                 f"Hi {candidate.first_name or 'there'},<br><br>"
                 f"Great news - <strong>{company.name}</strong> has scheduled a live video interview "
                 f"with you for <strong>{job.title}</strong>.<br><br>"
-                f"<strong>Date:</strong> {date}<br>"
-                f"<strong>Time:</strong> {time_}<br>"
+                f"<strong>When:</strong> {when}<br>"
                 + (f"<strong>Notes:</strong> {notes}<br>" if notes else "")
                 + "<br>The interview takes place directly on Avants - no Zoom needed. "
                 "Click the button below when it's time."
@@ -2292,7 +2293,7 @@ def create_meeting_room(application_id):
             plain_text=(
                 f"Hi {candidate.first_name or 'there'},\n\n"
                 f"{company.name} has scheduled a live interview for {job.title}.\n\n"
-                f"Date: {date}\nTime: {time_}\n"
+                f"When: {when}\n"
                 + (f"Notes: {notes}\n" if notes else "")
                 + f"\nJoin here: {join_url}\n"
             ),

@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Recruiter Hub | {{ company.name }}{% endblock %}
+{% block head %}
+<style>
+  .hub-card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:20px;}
+  .hub-num{font-size:1.9rem;font-weight:800;line-height:1;color:var(--primary);}
+  .hub-label{font-size:.75rem;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted);}
+  .stage-row{display:flex;align-items:center;gap:10px;margin-bottom:8px;font-size:.85rem;}
+  .stage-row .bar{height:12px;border-radius:6px;background:var(--primary);min-width:3px;}
+  .stage-name{width:100px;text-transform:capitalize;font-weight:600;}
+</style>
+{% endblock %}
+{% block content %}
+<div class="container py-4">
+  <div class="d-flex flex-wrap justify-content-between align-items-center mb-4 gap-2">
+    <h1 class="h3 fw-bold mb-0">Recruiter Hub</h1>
+    <div class="d-flex gap-2 flex-wrap">
+      <a class="btn btn-primary btn-sm" href="{{ url_for('employer.post_job') }}"><i class="fas fa-plus me-1"></i>New job</a>
+      <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('recruiter.email_center') }}"><i class="fas fa-envelope me-1"></i>Email center{% if pending_drafts %} ({{ pending_drafts }}){% endif %}</a>
+      <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('employer.talent_pool') }}">Talent search</a>
+      <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('employer.employer_meetings') }}">Meetings</a>
+      <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('employer.analytics') }}">Analytics</a>
+    </div>
+  </div>
+
+  <div class="row g-3 mb-4">
+    <div class="col-6 col-md-3"><div class="hub-card"><div class="hub-num">{{ open_jobs }}</div><div class="hub-label">Open jobs</div></div></div>
+    <div class="col-6 col-md-3"><div class="hub-card"><div class="hub-num">{{ total }}</div><div class="hub-label">Applicants</div></div></div>
+    <div class="col-6 col-md-3"><div class="hub-card"><div class="hub-num">{{ counts['interviewing'] }}</div><div class="hub-label">Interviewing</div></div></div>
+    <div class="col-6 col-md-3"><div class="hub-card"><div class="hub-num">{{ counts['hired'] }}</div><div class="hub-label">Hired</div></div></div>
+  </div>
+
+  <div class="row g-3">
+    <div class="col-lg-5">
+      <div class="hub-card h-100">
+        <h2 class="h6 fw-bold mb-3">Hiring funnel</h2>
+        {% for s in stages %}
+        <div class="stage-row">
+          <span class="stage-name">{{ s }}</span>
+          <div class="bar" style="width: {{ (counts[s] / total * 100) if total else 0 }}%;"></div>
+          <span class="text-muted">{{ counts[s] }}</span>
+        </div>
+        {% endfor %}
+        <p class="text-muted small mt-3 mb-0">Each candidate is counted once. Shortlisted = still in Applied with a match score of 70+; moving to Interviewing removes them from Shortlisted.</p>
+      </div>
+    </div>
+    <div class="col-lg-7">
+      <div class="hub-card h-100">
+        <h2 class="h6 fw-bold mb-3">Top candidates</h2>
+        {% for a in top %}
+        <div class="d-flex justify-content-between align-items-center py-2 border-bottom">
+          <div>
+            <a class="fw-semibold text-decoration-none" href="{{ url_for('employer.applicants', job_id=a.job_id) }}">{{ a.candidate.first_name or a.candidate.email }}</a>
+            <div class="text-muted small">{{ a.job.title }} · {{ stage_for(a.status, a.match_score) }}</div>
+          </div>
+          <span class="fw-bold">{{ a.match_score }}</span>
+        </div>
+        {% else %}<p class="text-muted mb-0">No scored candidates yet.</p>{% endfor %}
+      </div>
+    </div>
+    <div class="col-12">
+      <div class="hub-card">
+        <h2 class="h6 fw-bold mb-3">Your jobs</h2>
+        {% for j in jobs %}
+        <div class="d-flex justify-content-between py-2 border-bottom">
+          <a class="text-decoration-none fw-semibold" href="{{ url_for('employer.applicants', job_id=j.id) }}">{{ j.title }}</a>
+          <span class="text-muted small text-capitalize">{{ j.status }}</span>
+        </div>
+        {% else %}<p class="text-muted mb-0">No jobs yet.</p>{% endfor %}
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

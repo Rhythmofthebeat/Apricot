@@ -1,3 +1,4 @@
+import logging
 import os
 from os import path
 from flask import Flask, request
@@ -9,6 +10,7 @@ from flask_limiter.util import get_remote_address
 from sqlalchemy import text
 from dotenv import load_dotenv
 from config import Config
+from canonical_host import redirect_render_host
 
 # override=False (the dotenv default) so an env var already set in the process
 # - e.g. a test/admin script deliberately pointing DATABASE_URL at a throwaway
@@ -53,6 +55,8 @@ def _run_migrations(db):
         "ALTER TABLE \"user\" ADD COLUMN email_verified BOOLEAN NOT NULL DEFAULT TRUE",
         "ALTER TABLE \"user\" ADD COLUMN notifications_enabled BOOLEAN NOT NULL DEFAULT TRUE",
         # company - logo
+        "ALTER TABLE meeting_room ADD COLUMN scheduled_tz VARCHAR(64)",
+        "ALTER TABLE company ADD COLUMN logo_data BYTEA",
         "ALTER TABLE company ADD COLUMN logo_filename VARCHAR(200)",
         "ALTER TABLE company ADD COLUMN logo_version INTEGER NOT NULL DEFAULT 0",
         # application - employer notes + withdrawal
@@ -231,6 +235,14 @@ def create_app():
             # has no "options" kwarg and raises a TypeError at every query.
             app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
                 "pool_pre_ping": True,
+                # Sized for the threaded gunicorn worker (see Procfile): enough
+                # connections that busy threads aren't starved, a hard ceiling so
+                # we can't exhaust the database's connection limit, and recycling
+                # because the hosted database drops idle connections.
+                "pool_size": 10,
+                "max_overflow": 5,
+                "pool_timeout": 20,
+                "pool_recycle": 280,
                 "connect_args": {"options": "-c default_transaction_read_only=off"},
             }
     else:
@@ -238,6 +250,9 @@ def create_app():
         app.config['SQLALCHEMY_DATABASE_URI'] = f'sqlite:///{DB_NAME}'
 
     app.config.from_object(Config)
+    from .hardening import harden_app
+    harden_app(app)
+    redirect_render_host(app)
     db.init_app(app)
     mail.init_app(app)
     limiter.init_app(app)
@@ -252,6 +267,7 @@ def create_app():
     os.makedirs(audio_path, exist_ok=True)
     os.makedirs(upload_path, exist_ok=True)
 
+    from . import recruiter_models  # noqa: F401 - registers EmailDraft before create_all
     from .models import User, Company, Job, CandidateProfile, Application, CompanyMember, CompanyInvite, EarnTask, TaskSubmission, SavedJob, ContractorProfile, MeetingRoom, Message, EmployerSubscription, MeetingProposal, DataBuyer, Feedback, FeedbackInsight, DeletedJob, ApplicationEvent, ExpertCredential, DataRequest, ContractorPayout, BuyerCreditEntry
 
     with app.app_context():
@@ -259,6 +275,11 @@ def create_app():
         _run_migrations(db)
         from community_stats import initialize_counter
         initialize_counter(db.engine)
+        try:
+            from .logos import restore_missing_logos
+            restore_missing_logos(app)
+        except Exception:
+            logging.getLogger(__name__).exception("Could not restore company logos")
 
     from .views import views
     from .auth import auth
@@ -267,6 +288,7 @@ def create_app():
     from .earn import earn
     from .admin import admin_bp
     from .data_market import data_market
+    from .recruiter import recruiter
 
     app.register_blueprint(views, url_prefix='/')
     app.register_blueprint(auth, url_prefix='/')
@@ -275,6 +297,7 @@ def create_app():
     app.register_blueprint(earn, url_prefix='/')
     app.register_blueprint(admin_bp, url_prefix='/')
     app.register_blueprint(data_market, url_prefix='/')
+    app.register_blueprint(recruiter, url_prefix='/')
 
     from datetime import datetime, timezone
     from flask_login import current_user as _cu
@@ -327,6 +350,9 @@ def create_app():
             return _json.loads(s)
         except Exception:
             return []
+
+    from .timefilters import register_time_filters
+    register_time_filters(app)
 
     @app.template_filter('time_ago')
     def time_ago_filter(dt):

@@ -262,7 +262,7 @@
             {% if meeting %}
             <div class="meeting-chip">
                 <i class="fas {{ 'fa-video' if meeting.type == 'virtual' else 'fa-handshake' }}"></i>
-                {{ 'Video call' if meeting.type == 'virtual' else 'In-person' }} on {{ meeting.date }} at {{ meeting.time }}
+                {{ 'Video call' if meeting.type == 'virtual' else 'In-person' }} on {{ meeting.date|fmt_slot(meeting.time, meeting.tz) }}
             </div>
             {% endif %}
         </div>
@@ -417,6 +417,7 @@
                         <div class="col-sm-3">
                             <label class="form-label small fw-semibold">Time</label>
                             <input type="time" class="form-control form-control-sm" name="time" required>
+                            <input type="hidden" name="tz" class="tz-field">
                         </div>
                         <div class="col-sm-5">
                             <label class="form-label small fw-semibold" id="locationLabel-{{ app.id }}">Meeting link</label>
@@ -454,6 +455,7 @@
                         </div>
                         <div class="col-auto">
                             <input type="time" class="form-control form-control-sm" name="time_{{ i }}">
+                            <input type="hidden" name="tz" class="tz-field">
                         </div>
                     </div>
                     {% endfor %}
@@ -486,6 +488,7 @@
                         <div class="col-sm-3">
                             <label class="form-label small fw-semibold">Time</label>
                             <input type="time" class="form-control form-control-sm" name="time" required>
+                            <input type="hidden" name="tz" class="tz-field">
                         </div>
                     </div>
                     <div class="mb-2">
@@ -502,7 +505,7 @@
                     {% for mr in app.meeting_rooms %}
                     <div class="d-flex align-items-center gap-2 mb-1" style="font-size:0.82rem;">
                         <a href="{{ url_for('views.join_meeting', room_name=mr.room_name) }}" target="_blank" class="text-primary">
-                            <i class="fas fa-video me-1"></i>{{ mr.scheduled_date or 'Unscheduled' }} {{ mr.scheduled_time or '' }}
+                            <i class="fas fa-video me-1"></i>{% if mr.scheduled_date %}{{ mr.scheduled_date|fmt_slot(mr.scheduled_time, mr.scheduled_tz) }}{% else %}Unscheduled{% endif %}
                         </a>
                         <span class="text-muted">·</span>
                         <a href="{{ url_for('employer.employer_meetings') }}" class="text-muted" style="font-size:0.78rem;">View recordings</a>
@@ -730,7 +733,7 @@
                 <div class="detail-section-label">Interview Recording</div>
                 {% for turn in log %}
                 <div class="mb-3">
-                    <p class="small mb-1 fw-semibold">{{ 'AI Interviewer' if turn.role == 'assistant' else (app.candidate.first_name or 'Candidate') }}:</p>
+                    <p class="small mb-1 fw-semibold">{{ 'AI Interviewer' if turn.role == 'assistant' else ('System note' if turn.role == 'system_note' else (app.candidate.first_name or 'Candidate')) }}:</p>
                     <p class="small text-muted mb-1">{{ turn.text }}</p>
                     {% if turn.video_path and turn.has_video %}
                         <video controls preload="none" style="width:100%; max-width:360px; border-radius:8px; background:#000;"
@@ -900,7 +903,7 @@ function renderMsgs(appId, msgs) {
                         border:1px solid ${m.is_mine ? 'var(--primary)' : 'var(--border)'};
                         border-radius:12px;padding:8px 12px;font-size:0.85rem;">
                 <div>${escHtml(m.body)}</div>
-                <div style="font-size:0.68rem;opacity:0.65;margin-top:3px;text-align:right;">${escHtml(m.time)}</div>
+                <div style="font-size:0.68rem;opacity:0.65;margin-top:3px;text-align:right;">${escHtml(m.iso ? new Date(m.iso).toLocaleString(undefined, {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}) : m.time)}</div>
             </div>
         </div>`).join('');
     feed.scrollTop = feed.scrollHeight;

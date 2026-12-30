@@ -69,7 +69,12 @@
                     <label for="password" class="form-label fw-semibold mb-0" style="font-size:0.85rem;">Password</label>
                     <a href="{{ url_for('auth.forgot_password') }}" class="text-muted text-decoration-none" style="font-size:0.78rem;">Forgot password?</a>
                 </div>
-                <input type="password" class="form-control" id="password" name="password" placeholder="Your password" required autocomplete="current-password">
+                <div class="input-group">
+                    <input type="password" class="form-control" id="password" name="password" placeholder="Your password" required autocomplete="current-password">
+                    <button type="button" class="btn btn-outline-secondary" id="togglePassword" aria-label="Show password" aria-pressed="false" title="Show password">
+                        <i class="fa-regular fa-eye" aria-hidden="true"></i>
+                    </button>
+                </div>
             </div>
 
             <button type="submit" class="btn btn-primary w-100 mb-2" style="padding:11px;">Log in</button>
@@ -87,4 +92,20 @@
         </p>
     </div>
 </div>
+
+<script>
+(function () {
+    var input = document.getElementById('password');
+    var btn = document.getElementById('togglePassword');
+    if (!input || !btn) return;
+    btn.addEventListener('click', function () {
+        var show = input.type === 'password';
+        input.type = show ? 'text' : 'password';
+        btn.setAttribute('aria-pressed', show ? 'true' : 'false');
+        btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+        btn.title = show ? 'Hide password' : 'Show password';
+        btn.firstElementChild.className = show ? 'fa-regular fa-eye-slash' : 'fa-regular fa-eye';
+    });
+})();
+</script>
 {% endblock %}

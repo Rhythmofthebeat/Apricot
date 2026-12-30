@@ -418,6 +418,8 @@
                                 </a>
                                 <ul class="dropdown-menu" aria-labelledby="recruitmentToolsDropdown">
                                     <li><a class="dropdown-item" href="{{ url_for('employer.post_job') }}">Post Job</a></li>
+                                    <li><a class="dropdown-item" href="{{ url_for('recruiter.hub') }}">Recruiter Hub</a></li>
+                                    <li><a class="dropdown-item" href="{{ url_for('recruiter.email_center') }}">Email Center</a></li>
                                     <li><a class="dropdown-item" href="{{ url_for('employer.analytics') }}">Analytics</a></li>
                                     <li><a class="dropdown-item" href="{{ url_for('employer.employer_meetings') }}">Meetings</a></li>
                                     <li><a class="dropdown-item" href="{{ url_for('employer.company_settings') }}">Company</a></li>
@@ -958,5 +960,20 @@
         });
     })();
     </script>
+<script>
+// Meeting times carry the zone they were set in; show each viewer their own.
+document.querySelectorAll('.slot-time[data-utc]').forEach(function (el) {
+  try {
+    var d = new Date(el.dataset.utc);
+    if (isNaN(d)) return;
+    el.title = 'Set as: ' + el.textContent;
+    el.textContent = d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) +
+      ' at ' + d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+  } catch (e) {}
+});
+document.querySelectorAll('.tz-field').forEach(function (el) {
+  try { el.value = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+});
+</script>
 </body>
 </html>

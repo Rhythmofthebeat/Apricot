@@ -656,8 +656,8 @@ def upload_resume():
             text = extract_docx_text(file_stream)
         elif ext.endswith(".txt"):
             text = file_stream.getvalue().decode("utf-8")
-        elif ext.endswith((".png", ".jpg", ".jpeg", ".bmp", ".tiff")):
-            text = pytesseract.image_to_string(Image.open(file_stream))
+        elif ext.endswith((".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".heif")):
+            text = extract_text_from_file(filename, file_stream.getvalue())
         else:
             return jsonify({"error": "Unsupported file type"}), 400
 
@@ -812,7 +812,7 @@ meetings, message candidates, advance/reject with one click.
 - To hire: mark the candidate "Hired" and enter their actual compensation (salary or hourly rate) - this is what \
 the placement fee is based on, not whatever salary was posted on the job listing. The candidate must then confirm \
 that figure before the fee invoice fires.
-- Placement fee: 15% of first-year compensation, due within 30 days of the candidate's confirmed start date. \
+- Placement fee: 10% of first-year compensation, due within 30 days of the candidate's confirmed start date. \
 Hourly hires bill this monthly for as long as the engagement stays active instead of one lump sum. Candidates are \
 never charged anything.
 - Hired/Rejected decisions are final once confirmed and can't be reversed by the employer afterward (only the \

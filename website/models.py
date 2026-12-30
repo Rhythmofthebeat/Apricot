@@ -142,6 +142,7 @@ class Company(db.Model):
     location = db.Column(db.String(200))
     logo_filename = db.Column(db.String(200))
     logo_version = db.Column(db.Integer, default=0)
+    logo_data = db.Column(db.LargeBinary)   # the cleaned PNG, so logos survive redeploys (see logos.py)
     blind_mode_enabled = db.Column(db.Boolean, nullable=False, default=False)
     terms_accepted_at = db.Column(db.DateTime(timezone=True))
     terms_accepted_ip = db.Column(db.String(45))
@@ -376,7 +377,7 @@ class Referral(db.Model):
     """A commission owed to whoever referred a candidate, once that
     candidate is hired and the employer's placement fee is actually paid.
     Created once per Application (see views.stripe_webhook) - commission is
-    10% of the platform's 15% placement fee, tracked here and paid out
+    10% of the platform's 10% placement fee, tracked here and paid out
     manually by an admin (see admin.referrals / admin.mark_referral_paid)."""
     id = db.Column(db.Integer, primary_key=True)
     referrer_user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
@@ -615,6 +616,7 @@ class MeetingRoom(db.Model):
     room_url = db.Column(db.String(500), nullable=False)
     scheduled_date = db.Column(db.String(20))   # YYYY-MM-DD
     scheduled_time = db.Column(db.String(10))   # HH:MM
+    scheduled_tz = db.Column(db.String(64))     # IANA zone the date/time was entered in, e.g. America/New_York
     notes = db.Column(db.Text)
     created_at = db.Column(db.DateTime(timezone=True), default=func.now())
     # Independent local-camera recordings captured client-side in the call
@@ -684,3 +686,27 @@ class FeedbackInsight(db.Model):
     recommendations = db.Column(db.Text)  # JSON list of {title, detail}
     feedback_count = db.Column(db.Integer, nullable=False, default=0)
     generated_at = db.Column(db.DateTime(timezone=True), default=func.now())
+
+
+class PracticeSession(db.Model):
+    """A finished practice interview, saved to the candidate's OWN account so they can
+    review it (and delete it). Never shown to employers. Only enters any wider dataset
+    if the candidate also gave DataUseConsent."""
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
+    job_id = db.Column(db.Integer)                      # which job's practice (no FK: jobs can be deleted)
+    job_title = db.Column(db.String(200))
+    mode = db.Column(db.String(10), nullable=False, default="recorded")    # recorded | live
+    transcript = db.Column(db.Text, nullable=False)     # JSON list of {role, content}
+    coaching = db.Column(db.Text)                       # JSON coaching report, if one was generated
+    created_at = db.Column(db.DateTime(timezone=True), default=func.now(), index=True)
+
+
+class DataUseConsent(db.Model):
+    """A candidate's separate, optional agreement that their resume, interview and practice
+    data may be used - anonymised - to improve the product and its AI, beyond running their
+    own application. One row = opted in at that wording version. Delete the row = withdrawn."""
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, unique=True)
+    version = db.Column(db.String(10), nullable=False)
+    granted_at = db.Column(db.DateTime(timezone=True), default=func.now())
