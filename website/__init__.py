@@ -10,6 +10,7 @@ from flask_limiter.util import get_remote_address
 from sqlalchemy import text
 from dotenv import load_dotenv
 from config import Config
+from canonical_host import redirect_render_host
 
 # override=False (the dotenv default) so an env var already set in the process
 # - e.g. a test/admin script deliberately pointing DATABASE_URL at a throwaway
@@ -251,6 +252,7 @@ def create_app():
     app.config.from_object(Config)
     from .hardening import harden_app
     harden_app(app)
+    redirect_render_host(app)
     db.init_app(app)
     mail.init_app(app)
     limiter.init_app(app)
